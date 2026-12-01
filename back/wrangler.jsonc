@@ -3,6 +3,8 @@
 	"name": "test-reports-back",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-29",
+	"workers_dev": true,
+	"preview_urls": true,
 	// mysql2 needs Node.js APIs (net, crypto, etc.)
 	"compatibility_flags": ["nodejs_compat"],
 	// Keep variables set in the Cloudflare dashboard when deploying.

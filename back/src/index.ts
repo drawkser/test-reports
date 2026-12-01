@@ -1,4 +1,4 @@
-import { withNxt } from "./nxt";
+import { missingNxtConfig, withNxt } from "./nxt";
 import * as dailyLandTransfer from "./reports/dailyLandTransferCollections";
 
 type Click = {
@@ -51,7 +51,10 @@ async function health(env: Env): Promise<Response> {
 		check("NXT", () => withNxt(env, (conn) => conn.query("SELECT 1"))),
 	]);
 	const ok = d1.ok && nxt.ok;
-	return json(env, { status: ok ? "ok" : "degraded", d1, nxt }, ok ? 200 : 503);
+	// Setting names only (never values), to spot variables missing in Cloudflare.
+	const missing = missingNxtConfig(env);
+	const nxtStatus = missing.length > 0 ? { ...nxt, missing } : nxt;
+	return json(env, { status: ok ? "ok" : "degraded", d1, nxt: nxtStatus }, ok ? 200 : 503);
 }
 
 // Creates a click record and a CSV file in R2 describing it.

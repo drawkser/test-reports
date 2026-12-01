@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
+    "dev": "wrangler dev --persist-to .local-data",
+    "start": "wrangler dev --persist-to .local-data",
     "cf-typegen": "wrangler types",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local"
+    "db:migrate:local": "wrangler d1 migrations apply DB --local --persist-to .local-data"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

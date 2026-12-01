@@ -18,6 +18,8 @@ out/
 .astro/
 
 # Wrangler local state and build cache
+# Local dev data: D1 SQLite database and R2 report files (back/.local-data)
+.local-data/
 .wrangler/
 
 # Logs

@@ -1,0 +1,47 @@
+---
+import Icon from "./Icon.astro";
+---
+
+<aside class="sidebar" id="sidebar" aria-label="Report navigation">
+	<nav class="sidebar__tools" aria-label="Tools">
+		<a class="tool-link" href="#/recent" data-nav="recent">
+			<Icon name="clock" size={18} />
+			Recent reports
+		</a>
+		<a class="tool-link" href="#/retrieve" data-nav="retrieve">
+			<Icon name="retrieve" size={18} />
+			Retrieve a report
+		</a>
+	</nav>
+
+	<div class="sidebar__catalog-head">
+		<h2 id="catalog-heading">Report catalog</h2>
+		<span class="sidebar__count" id="catalog-count"></span>
+	</div>
+
+	<div class="sidebar__controls">
+		<div class="search">
+			<Icon name="search" size={16} />
+			<input
+				type="search"
+				id="catalog-search"
+				class="search__input"
+				placeholder="Search reports"
+				aria-label="Search reports"
+				aria-keyshortcuts="/"
+				autocomplete="off"
+				spellcheck="false"
+			/>
+			<kbd class="search__kbd" aria-hidden="true">/</kbd>
+		</div>
+		<div class="segmented" role="group" aria-label="Filter by availability">
+			<button type="button" data-filter="all" aria-pressed="true">All</button>
+			<button type="button" data-filter="available" aria-pressed="false">Available</button>
+			<button type="button" data-filter="unavailable" aria-pressed="false">Unavailable</button>
+		</div>
+	</div>
+
+	<nav class="catalog" id="catalog" aria-labelledby="catalog-heading"></nav>
+	<p class="sr-only" id="catalog-live" aria-live="polite"></p>
+</aside>
+<div class="backdrop" id="backdrop" hidden></div>

@@ -15,6 +15,7 @@
     "wrangler": "^4.170.0"
   },
   "dependencies": {
-    "mysql2": "^3.26.0"
+    "mysql2": "^3.26.0",
+    "pdf-lib": "^1.17.1"
   }
 }

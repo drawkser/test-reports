@@ -1,6 +1,6 @@
 /**
  * Daily Land Transfer Collections — port of the legacy CCS Workstation ledger report
- * (LegacyWorkstation CLedgerLandTransferCollReport.vb) to the NXT database.
+ * (LegacyWorkstation CLedgerLandTransferCollReport.vb + ADRLedgerDailyLandTransferCollections) to NXT.
  *
  * Legacy → NXT mapping (see the "Land Records/Cashiering Mapping" sheet):
  *   rcvreceipt.ReceiptNumber / ReceiptDate        → RcvReceipts.ReceiptNumber / ReceiptDate
@@ -12,14 +12,12 @@
  *   ri.isvoid = 0                                 → no equivalent: NXT receipt items have no void flag
  *   County header (m_CountyInfo)                  → Counties (first row, as NXT's CountyRepository.GetFirst)
  */
-import type { Connection, RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "mysql2/promise";
 import { toCsv, type CsvValue } from "../csv";
 import { formatCurrency, toUnits } from "../money";
-
-export const REPORT_ID = "daily-land-transfer-collections";
-export const REPORT_TITLE = "Daily Land Transfer Collections";
-
-export type Params = { from: string; to: string }; // YYYY-MM-DD, inclusive
+import { assertRowLimit, DATE_RANGE_PARAMS, getCountyHeader, parseDateRange, ROW_LIMIT_SQL, usDate } from "./common";
+import { renderDailyLandTransferCollectionsPdf, type DailyLandTransferPdfRow } from "./pdf/dailyLandTransferCollectionsPdf";
+import type { AvailableReport } from "./types";
 
 interface ItemRow extends RowDataPacket {
 	ReceiptNumber: string;
@@ -28,13 +26,6 @@ interface ItemRow extends RowDataPacket {
 	Page: number | null;
 	LandTransferFee: string;
 	ExciseTax: string;
-}
-
-interface CountyRow extends RowDataPacket {
-	Name: string | null;
-	State: string | null;
-	ClerkName: string | null;
-	ClerkTitle: string | null;
 }
 
 // Dates are compared as plain calendar days (demo: no timezone conversion).
@@ -46,62 +37,82 @@ const ITEMS_SQL = `
 	WHERE NOT (ri.Book IS NULL AND ri.Page IS NULL)
 	  AND r.ReceiptDate >= ?
 	  AND r.ReceiptDate < DATE_ADD(?, INTERVAL 1 DAY)
-	ORDER BY r.ReceiptDate, r.ReceiptNumber, ri.Sequence, ri.Id`;
+	ORDER BY r.ReceiptDate, r.ReceiptNumber, ri.Sequence, ri.Id
+	${ROW_LIMIT_SQL}`;
 
-const COUNTY_SQL = "SELECT Name, State, ClerkName, ClerkTitle FROM Counties ORDER BY Id LIMIT 1";
+const TITLE = "Daily Land Transfer Collections";
 
-export function parseParams(body: unknown): Params | string {
-	const { from, to } = (body ?? {}) as Record<string, unknown>;
-	const isDate = (v: unknown): v is string =>
-		typeof v === "string" &&
-		/^\d{4}-\d{2}-\d{2}$/.test(v) &&
-		new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
-	if (!isDate(from) || !isDate(to)) return "`from` and `to` must be dates in YYYY-MM-DD format";
-	if (from > to) return "`from` must be on or before `to`";
-	return { from, to };
-}
+export const dailyLandTransferCollections: AvailableReport = {
+	id: "daily-land-transfer-collections",
+	title: TITLE,
+	category: "Ledger",
+	description: "Land transfer fees and excise tax collected on land-record receipt items in a receipt date range.",
+	legacyName: "Daily Land Transfer Collections",
+	status: "available",
+	params: DATE_RANGE_PARAMS,
+	formats: ["pdf", "csv"],
+	parseParams: parseDateRange,
 
-const usDate = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`;
-const joinParts = (...parts: (string | null)[]) => parts.filter((p) => p && p.trim()).join(", ");
+	async generate({ conn, now }, { from, to }) {
+		const county = await getCountyHeader(conn);
+		const [items] = await conn.query<ItemRow[]>(ITEMS_SQL, [from, to]);
+		assertRowLimit(items);
 
-export async function generate(conn: Connection, { from, to }: Params) {
-	const [[county]] = await conn.query<CountyRow[]>(COUNTY_SQL);
-	const [items] = await conn.query<ItemRow[]>(ITEMS_SQL, [from, to]);
+		let ltfTotal = 0n;
+		let exciseTotal = 0n;
+		const rows: DailyLandTransferPdfRow[] = items.map((item) => {
+			const ltf = toUnits(item.LandTransferFee);
+			const excise = toUnits(item.ExciseTax);
+			ltfTotal += ltf;
+			exciseTotal += excise;
+			return {
+				docNo: item.DocNo ?? "",
+				book: item.Book == null ? "" : String(item.Book),
+				page: item.Page == null ? "" : String(item.Page),
+				receiptNumber: item.ReceiptNumber ?? "",
+				landTransferFee: formatCurrency(ltf),
+				exciseTax: formatCurrency(excise),
+			};
+		});
+		const totals = rows.length
+			? { landTransferFee: formatCurrency(ltfTotal), exciseTax: formatCurrency(exciseTotal) }
+			: null;
+		const rangeLine = `${usDate(from)} - ${usDate(to)}`;
 
-	let landTransferFeeTotal = 0n;
-	let exciseTaxTotal = 0n;
+		const csvRows: CsvValue[][] = [
+			[TITLE],
+			[county.registerLine],
+			[county.countyLine],
+			[rangeLine],
+			[],
+			["Document Number", "Book", "Page", "Receipt Number", "Land Transfer Fee", "Excise Tax"],
+			...rows.map((r) => [r.docNo, r.book, r.page, r.receiptNumber, r.landTransferFee, r.exciseTax]),
+			...(totals
+				? [[], ["", "", "", "Total", totals.landTransferFee, totals.exciseTax]]
+				: [["No matching records."]]),
+		];
 
-	const rows: CsvValue[][] = [
-		[REPORT_TITLE],
-		[joinParts(county?.ClerkName ?? null, county?.ClerkTitle ?? null)],
-		[joinParts(county?.Name ?? null, county?.State ?? null)],
-		[`${usDate(from)} - ${usDate(to)}`],
-		[],
-		["Doc No", "Book", "Page", "Receipt #", "Land Transfer Fee", "Excise Tax"],
-	];
+		const pdf = await renderDailyLandTransferCollectionsPdf({
+			title: TITLE,
+			registerLine: county.registerLine,
+			countyLine: county.countyLine,
+			rangeLine,
+			printedAt: now,
+			rows,
+			totals,
+		});
 
-	for (const item of items) {
-		const ltf = toUnits(item.LandTransferFee);
-		const excise = toUnits(item.ExciseTax);
-		landTransferFeeTotal += ltf;
-		exciseTaxTotal += excise;
-		rows.push([item.DocNo, item.Book, item.Page, item.ReceiptNumber, formatCurrency(ltf), formatCurrency(excise)]);
-	}
-
-	if (items.length === 0) {
-		rows.push(["No matching records."]);
-	} else {
-		rows.push([]);
-		rows.push(["", "", "", "Total", formatCurrency(landTransferFeeTotal), formatCurrency(exciseTaxTotal)]);
-	}
-
-	return {
-		csv: toCsv(rows),
-		filename: `${REPORT_ID}_${from}_${to}.csv`,
-		summary: {
-			rows: items.length,
-			land_transfer_fee_total: formatCurrency(landTransferFeeTotal),
-			excise_tax_total: formatCurrency(exciseTaxTotal),
-		},
-	};
-}
+		return {
+			filename: `daily-land-transfer-collections_${from}_${to}`,
+			csv: toCsv(csvRows),
+			pdf,
+			summary: {
+				rows: rows.length,
+				totals: [
+					{ label: "Land Transfer Fee", value: formatCurrency(ltfTotal) },
+					{ label: "Excise Tax", value: formatCurrency(exciseTotal) },
+				],
+			},
+		};
+	},
+};

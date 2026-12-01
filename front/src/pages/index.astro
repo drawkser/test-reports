@@ -1,149 +1,26 @@
 ---
+import HistoryPanel from "../components/HistoryPanel.astro";
+import RetrievePanel from "../components/RetrievePanel.astro";
+import Sidebar from "../components/Sidebar.astro";
+import TopBar from "../components/TopBar.astro";
+import AppLayout from "../layouts/AppLayout.astro";
 ---
 
-<html lang="en">
-	<head>
-		<meta charset="utf-8" />
-		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-		<link rel="icon" href="/favicon.ico" />
-		<meta name="viewport" content="width=device-width" />
-		<title></title>
-	</head>
-	<body>
-		<section>
-			<button id="health-button" type="button">Check API health</button>
-			<pre id="health-result"></pre>
-		</section>
+<AppLayout title="Reports Center">
+	<TopBar />
+	<div class="shell">
+		<Sidebar />
+		<main id="main" class="main" tabindex="-1">
+			<div class="page">
+				<!-- Filled by scripts/app.ts from the API catalog (GET /reports). -->
+				<section id="view-report" aria-label="Report"></section>
+				<RetrievePanel />
+				<HistoryPanel />
+			</div>
+		</main>
+	</div>
+</AppLayout>
 
-		<section>
-			<button id="create-button" type="button">Create record</button>
-			<pre id="create-result"></pre>
-			<a id="create-download" hidden>Download CSV</a>
-		</section>
-
-		<section>
-			<h2>Daily Land Transfer Collections</h2>
-			<form id="report-form">
-				<label for="report-from">From</label>
-				<input id="report-from" name="from" type="date" required />
-				<label for="report-to">To</label>
-				<input id="report-to" name="to" type="date" required />
-				<button type="submit">Generate report</button>
-			</form>
-			<pre id="report-result"></pre>
-			<a id="report-download" hidden>Download report</a>
-		</section>
-
-		<section>
-			<form id="download-form">
-				<label for="file-id">File ID</label>
-				<input id="file-id" name="fileId" required autocomplete="off" />
-				<button type="submit">Download</button>
-			</form>
-			<pre id="download-result"></pre>
-		</section>
-
-		<script>
-			const API = import.meta.env.PUBLIC_API_URL;
-
-			const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-			// Health
-			const healthButton = $<HTMLButtonElement>("health-button");
-			const healthResult = $<HTMLPreElement>("health-result");
-			healthButton.addEventListener("click", async () => {
-				healthButton.disabled = true;
-				healthResult.textContent = "Checking…";
-				try {
-					const res = await fetch(`${API}/health`);
-					healthResult.textContent = JSON.stringify(await res.json(), null, 2);
-				} catch (err) {
-					healthResult.textContent = `Request failed: ${err}`;
-				} finally {
-					healthButton.disabled = false;
-				}
-			});
-
-			// Create record (+ CSV in R2)
-			const createButton = $<HTMLButtonElement>("create-button");
-			const createResult = $<HTMLPreElement>("create-result");
-			const createDownload = $<HTMLAnchorElement>("create-download");
-			createButton.addEventListener("click", async () => {
-				createButton.disabled = true;
-				createDownload.hidden = true;
-				createResult.textContent = "Creating…";
-				try {
-					const res = await fetch(`${API}/clicks`, { method: "POST" });
-					const body = await res.json();
-					createResult.textContent = JSON.stringify(body, null, 2);
-					if (res.ok) {
-						createDownload.href = body.file_url;
-						createDownload.hidden = false;
-					}
-				} catch (err) {
-					createResult.textContent = `Request failed: ${err}`;
-				} finally {
-					createButton.disabled = false;
-				}
-			});
-
-			// Daily Land Transfer Collections report (NXT database → CSV in R2)
-			const reportForm = $<HTMLFormElement>("report-form");
-			const reportButton = reportForm.querySelector("button") as HTMLButtonElement;
-			const reportResult = $<HTMLPreElement>("report-result");
-			const reportDownload = $<HTMLAnchorElement>("report-download");
-			reportForm.addEventListener("submit", async (event) => {
-				event.preventDefault();
-				const data = new FormData(reportForm);
-				reportButton.disabled = true;
-				reportDownload.hidden = true;
-				reportResult.textContent = "Generating…";
-				try {
-					const res = await fetch(`${API}/reports/daily-land-transfer-collections`, {
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({ from: data.get("from"), to: data.get("to") }),
-					});
-					const body = await res.json();
-					reportResult.textContent = JSON.stringify(body, null, 2);
-					if (res.ok) {
-						reportDownload.href = body.file_url;
-						reportDownload.hidden = false;
-					}
-				} catch (err) {
-					reportResult.textContent = `Request failed: ${err}`;
-				} finally {
-					reportButton.disabled = false;
-				}
-			});
-
-			// Download by file ID
-			const downloadForm = $<HTMLFormElement>("download-form");
-			const fileIdInput = $<HTMLInputElement>("file-id");
-			const downloadResult = $<HTMLPreElement>("download-result");
-			downloadForm.addEventListener("submit", async (event) => {
-				event.preventDefault();
-				const fileId = fileIdInput.value.trim();
-				if (!fileId) return;
-				downloadResult.textContent = "Downloading…";
-				try {
-					const res = await fetch(`${API}/files/${encodeURIComponent(fileId)}`);
-					if (!res.ok) {
-						const body = await res.json().catch(() => ({}));
-						downloadResult.textContent = body.error ?? `Download failed (${res.status})`;
-						return;
-					}
-					const url = URL.createObjectURL(await res.blob());
-					const link = document.createElement("a");
-					link.href = url;
-					link.download = `${fileId}.csv`;
-					link.click();
-					URL.revokeObjectURL(url);
-					downloadResult.textContent = "";
-				} catch (err) {
-					downloadResult.textContent = `Request failed: ${err}`;
-				}
-			});
-		</script>
-	</body>
-</html>
+<script>
+	import "../scripts/app.ts";
+</script>

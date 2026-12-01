@@ -1,0 +1,40 @@
+---
+import Icon from "./Icon.astro";
+---
+
+<header class="topbar">
+	<button
+		type="button"
+		class="topbar__menu"
+		id="nav-toggle"
+		aria-label="Open report navigation"
+		aria-controls="sidebar"
+		aria-expanded="false"
+	>
+		<Icon name="menu" size={20} />
+	</button>
+
+	<a class="brand" href="#/" aria-label="Reports Center, Register of Deeds — home">
+		<svg class="brand__mark" width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+			<rect width="32" height="32" rx="7" fill="#fff" fill-opacity=".12"></rect>
+			<path d="M10 22V15M16 22V10M22 22v-5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"></path>
+		</svg>
+		<span class="brand__text">
+			<span class="brand__name">Reports Center</span>
+			<span class="brand__sub">Register of Deeds</span>
+		</span>
+	</a>
+
+	<div class="status" id="status" data-state="checking">
+		<button type="button" class="status__btn" id="status-btn" aria-describedby="status-tip">
+			<span class="status__dot" aria-hidden="true"></span>
+			<span class="sr-only">System status: </span>
+			<span id="status-label" aria-live="polite">Checking status…</span>
+		</button>
+		<div class="status__tip" id="status-tip" role="tooltip">
+			<p class="status__tip-title">System status</p>
+			<dl id="status-details"></dl>
+			<p class="status__checked" id="status-checked"></p>
+		</div>
+	</div>
+</header>

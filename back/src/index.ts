@@ -1,5 +1,7 @@
 import { missingNxtConfig, withNxt } from "./nxt";
-import * as dailyLandTransfer from "./reports/dailyLandTransferCollections";
+import { ReportInputError } from "./reports/common";
+import { getReport, REPORTS } from "./reports/registry";
+import { toCatalogEntry, type Format, type Params, type ReportSummary } from "./reports/types";
 
 type Click = {
 	id: number;
@@ -8,13 +10,27 @@ type Click = {
 	file_url: string;
 };
 
-const CSV_CONTENT_TYPE = "text/csv; charset=utf-8";
+type ReportRow = {
+	id: number;
+	report: string;
+	params: string;
+	created_at: string;
+	file_id: string;
+	formats: string | null;
+	summary: string | null;
+};
+
+const CONTENT_TYPES: Record<Format, string> = {
+	csv: "text/csv; charset=utf-8",
+	pdf: "application/pdf",
+};
 
 function corsHeaders(env: Env): Record<string, string> {
 	return {
 		"Access-Control-Allow-Origin": env.ALLOWED_ORIGIN,
 		"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 		"Access-Control-Allow-Headers": "Content-Type",
+		"Access-Control-Expose-Headers": "Content-Disposition",
 		Vary: "Origin",
 	};
 }
@@ -23,9 +39,7 @@ function json(env: Env, body: unknown, status = 200): Response {
 	return Response.json(body, { status, headers: corsHeaders(env) });
 }
 
-function fileUrl(request: Request, fileId: string): string {
-	return `${new URL(request.url).origin}/files/${fileId}`;
-}
+const reportKey = (fileId: string, format: Format) => `reports/${fileId}.${format}`;
 
 // Error details as plain fields (Cloudflare's log view can drop an Error's message).
 function describeError(err: unknown): { name?: string; code?: string; message: string } {
@@ -61,18 +75,19 @@ async function health(env: Env): Promise<Response> {
 async function createClick(request: Request, env: Env): Promise<Response> {
 	const fileId = crypto.randomUUID();
 	const createdAt = new Date().toISOString();
+	const fileUrl = `${new URL(request.url).origin}/files/${fileId}`;
 
 	const click = await env.DB.prepare(
 		"INSERT INTO clicks (created_at, file_id, file_url) VALUES (?, ?, ?) RETURNING *",
 	)
-		.bind(createdAt, fileId, fileUrl(request, fileId))
+		.bind(createdAt, fileId, fileUrl)
 		.first<Click>();
 	if (!click) throw new Error("Insert returned no row");
 
 	const csv = `id,created_at,file_id\n${click.id},${click.created_at},${click.file_id}\n`;
 	try {
 		await env.FILES.put(`clicks/${fileId}.csv`, csv, {
-			httpMetadata: { contentType: CSV_CONTENT_TYPE },
+			httpMetadata: { contentType: CONTENT_TYPES.csv },
 		});
 	} catch (err) {
 		// Don't leave a record pointing at a file that doesn't exist.
@@ -83,60 +98,148 @@ async function createClick(request: Request, env: Env): Promise<Response> {
 	return json(env, click, 201);
 }
 
-// Generates the Daily Land Transfer Collections report from NXT, stores the CSV in R2.
-async function createDailyLandTransferReport(request: Request, env: Env): Promise<Response> {
-	const params = dailyLandTransfer.parseParams(await request.json().catch(() => null));
+function parseJson<T>(value: string | null, fallback: T): T {
+	if (!value) return fallback;
+	try {
+		return JSON.parse(value) as T;
+	} catch {
+		return fallback;
+	}
+}
+
+function rowFormats(row: ReportRow): Format[] {
+	return parseJson<Format[]>(row.formats, ["csv"]); // rows from before PDFs existed are CSV only
+}
+
+/** Public shape of a generated report (POST /reports/:id, history, file info). */
+function toGeneratedReport(row: ReportRow, origin: string) {
+	const formats = rowFormats(row);
+	const url = (format: Format) =>
+		formats.includes(format) ? `${origin}/files/${row.file_id}?format=${format}` : null;
+	return {
+		id: row.id,
+		file_id: row.file_id,
+		report: { id: row.report, title: getReport(row.report)?.title ?? row.report },
+		params: parseJson<Params>(row.params, {}),
+		created_at: row.created_at,
+		files: { pdf: url("pdf"), csv: url("csv") },
+		// null for reports generated before summaries were stored.
+		summary: parseJson<ReportSummary | null>(row.summary, null),
+	};
+}
+
+const REPORT_COLUMNS = "id, report, params, created_at, file_id, formats, summary";
+
+async function generateReport(reportId: string, request: Request, env: Env): Promise<Response> {
+	const report = getReport(reportId);
+	if (!report) return json(env, { error: "Unknown report" }, 404);
+	if (report.status !== "available") {
+		return json(env, { error: `This report is not available yet: ${report.unavailableReason}` }, 409);
+	}
+
+	const params = report.parseParams(await request.json().catch(() => null));
 	if (typeof params === "string") return json(env, { error: params }, 400);
 
-	const report = await withNxt(env, (conn) => dailyLandTransfer.generate(conn, params));
+	const now = new Date();
+	let output;
+	try {
+		output = await withNxt(env, (conn) => report.generate({ conn, now }, params));
+	} catch (err) {
+		if (err instanceof ReportInputError) return json(env, { error: err.message }, 400);
+		throw err;
+	}
 
 	const fileId = crypto.randomUUID();
-	const key = `reports/${fileId}.csv`;
-	await env.FILES.put(key, report.csv, {
-		httpMetadata: { contentType: CSV_CONTENT_TYPE },
-		customMetadata: { filename: report.filename },
-	});
+	const files: [Format, string | Uint8Array][] = [["csv", output.csv]];
+	if (output.pdf) files.unshift(["pdf", output.pdf]);
+	const formats = files.map(([format]) => format);
+
+	await Promise.all(
+		files.map(([format, body]) =>
+			env.FILES.put(reportKey(fileId, format), body, {
+				httpMetadata: { contentType: CONTENT_TYPES[format] },
+				customMetadata: { filename: `${output.filename}.${format}` },
+			}),
+		),
+	);
 
 	try {
 		const row = await env.DB.prepare(
-			`INSERT INTO reports (report, params, created_at, file_id, file_url)
-			 VALUES (?, ?, ?, ?, ?) RETURNING id, report, created_at, file_id, file_url`,
+			`INSERT INTO reports (report, params, created_at, file_id, file_url, formats, summary)
+			 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${REPORT_COLUMNS}`,
 		)
 			.bind(
-				dailyLandTransfer.REPORT_ID,
+				report.id,
 				JSON.stringify(params),
-				new Date().toISOString(),
+				now.toISOString(),
 				fileId,
-				fileUrl(request, fileId),
+				`${new URL(request.url).origin}/files/${fileId}`,
+				JSON.stringify(formats),
+				JSON.stringify(output.summary),
 			)
-			.first();
-		return json(env, { ...row, ...params, filename: report.filename, ...report.summary }, 201);
+			.first<ReportRow>();
+		if (!row) throw new Error("Insert returned no row");
+		return json(env, toGeneratedReport(row, new URL(request.url).origin), 201);
 	} catch (err) {
-		// Don't leave an orphaned file without a record.
-		await env.FILES.delete(key).catch(() => {});
+		// Don't leave orphaned files without a record.
+		await Promise.all(formats.map((f) => env.FILES.delete(reportKey(fileId, f)).catch(() => {})));
 		throw err;
 	}
 }
 
-// Downloads a stored file (click or report) by its file_id.
-async function downloadFile(fileId: string, env: Env): Promise<Response> {
-	const found = await env.DB.prepare(
-		`SELECT 'clicks/' || file_id || '.csv' AS key FROM clicks WHERE file_id = ?1
-		 UNION ALL
-		 SELECT 'reports/' || file_id || '.csv' FROM reports WHERE file_id = ?1
-		 LIMIT 1`,
+async function reportHistory(request: Request, env: Env): Promise<Response> {
+	const url = new URL(request.url);
+	const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 100);
+	const { results } = await env.DB.prepare(
+		`SELECT ${REPORT_COLUMNS} FROM reports ORDER BY id DESC LIMIT ?`,
 	)
-		.bind(fileId)
-		.first<{ key: string }>();
-	const object = found ? await env.FILES.get(found.key) : null;
+		.bind(limit)
+		.all<ReportRow>();
+	return json(env, { items: results.map((row) => toGeneratedReport(row, url.origin)) });
+}
+
+async function findReportRow(env: Env, fileId: string): Promise<ReportRow | null> {
+	return env.DB.prepare(`SELECT ${REPORT_COLUMNS} FROM reports WHERE file_id = ?`).bind(fileId).first<ReportRow>();
+}
+
+async function fileInfo(fileId: string, request: Request, env: Env): Promise<Response> {
+	const row = await findReportRow(env, fileId);
+	if (!row) return json(env, { error: "File not found" }, 404);
+	return json(env, toGeneratedReport(row, new URL(request.url).origin));
+}
+
+// Downloads a stored file (report PDF/CSV or click CSV) by its file_id.
+// Query: ?format=pdf|csv (default: PDF when available), ?disposition=inline to display instead of download.
+async function downloadFile(fileId: string, request: Request, env: Env): Promise<Response> {
+	const url = new URL(request.url);
+	const requested = url.searchParams.get("format");
+	if (requested && requested !== "pdf" && requested !== "csv") {
+		return json(env, { error: "format must be pdf or csv" }, 400);
+	}
+
+	let key: string | null = null;
+	const row = await findReportRow(env, fileId);
+	if (row) {
+		const formats = rowFormats(row);
+		const format = (requested as Format | null) ?? (formats.includes("pdf") ? "pdf" : "csv");
+		if (formats.includes(format)) key = reportKey(fileId, format);
+	} else if (!requested || requested === "csv") {
+		const click = await env.DB.prepare("SELECT file_id FROM clicks WHERE file_id = ?").bind(fileId).first();
+		if (click) key = `clicks/${fileId}.csv`;
+	}
+
+	const object = key ? await env.FILES.get(key) : null;
 	if (!object) return json(env, { error: "File not found" }, 404);
 
-	const filename = object.customMetadata?.filename ?? `${fileId}.csv`;
+	const filename = object.customMetadata?.filename ?? key!.split("/").pop()!;
+	const disposition = url.searchParams.get("disposition") === "inline" ? "inline" : "attachment";
 	return new Response(object.body, {
 		headers: {
 			...corsHeaders(env),
-			"Content-Type": object.httpMetadata?.contentType ?? "text/csv",
-			"Content-Disposition": `attachment; filename="${filename}"`,
+			"Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
+			"Content-Disposition": `${disposition}; filename="${filename}"`,
+			// Stored files never change after generation, so browsers can keep them.
+			"Cache-Control": "private, max-age=31536000, immutable",
 		},
 	});
 }
@@ -151,14 +254,24 @@ export default {
 		}
 
 		try {
-			if (pathname === "/health" && method === "GET") return await health(env);
-			if (pathname === "/clicks" && method === "POST") return await createClick(request, env);
-			if (pathname === `/reports/${dailyLandTransfer.REPORT_ID}` && method === "POST") {
-				return await createDailyLandTransferReport(request, env);
+			if (method === "GET" && pathname === "/health") return await health(env);
+			if (method === "POST" && pathname === "/clicks") return await createClick(request, env);
+			if (method === "GET" && pathname === "/reports") {
+				// Static per deployment: let browsers reuse it for a few minutes.
+				const res = json(env, { reports: REPORTS.map(toCatalogEntry) });
+				res.headers.set("Cache-Control", "public, max-age=300");
+				return res;
 			}
+			if (method === "GET" && pathname === "/reports/history") return await reportHistory(request, env);
+
+			const generate = pathname.match(/^\/reports\/([a-z0-9-]+)$/);
+			if (method === "POST" && generate) return await generateReport(generate[1], request, env);
+
+			const info = pathname.match(/^\/files\/([^/]+)\/info$/);
+			if (method === "GET" && info) return await fileInfo(decodeURIComponent(info[1]), request, env);
 
 			const file = pathname.match(/^\/files\/([^/]+)$/);
-			if (file && method === "GET") return await downloadFile(decodeURIComponent(file[1]), env);
+			if (method === "GET" && file) return await downloadFile(decodeURIComponent(file[1]), request, env);
 
 			return json(env, { error: "Not found" }, 404);
 		} catch (err) {

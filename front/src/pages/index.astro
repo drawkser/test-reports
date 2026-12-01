@@ -10,23 +10,95 @@
 		<title></title>
 	</head>
 	<body>
-		<button id="health-button" type="button">Check API health</button>
-		<pre id="health-result"></pre>
+		<section>
+			<button id="health-button" type="button">Check API health</button>
+			<pre id="health-result"></pre>
+		</section>
+
+		<section>
+			<button id="create-button" type="button">Create record</button>
+			<pre id="create-result"></pre>
+			<a id="create-download" hidden>Download CSV</a>
+		</section>
+
+		<section>
+			<form id="download-form">
+				<label for="file-id">File ID</label>
+				<input id="file-id" name="fileId" required autocomplete="off" />
+				<button type="submit">Download</button>
+			</form>
+			<pre id="download-result"></pre>
+		</section>
 
 		<script>
-			const button = document.getElementById("health-button") as HTMLButtonElement;
-			const result = document.getElementById("health-result") as HTMLPreElement;
+			const API = import.meta.env.PUBLIC_API_URL;
 
-			button.addEventListener("click", async () => {
-				button.disabled = true;
-				result.textContent = "Checking…";
+			const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+			// Health
+			const healthButton = $<HTMLButtonElement>("health-button");
+			const healthResult = $<HTMLPreElement>("health-result");
+			healthButton.addEventListener("click", async () => {
+				healthButton.disabled = true;
+				healthResult.textContent = "Checking…";
 				try {
-					const res = await fetch(`${import.meta.env.PUBLIC_API_URL}/health`);
-					result.textContent = JSON.stringify(await res.json(), null, 2);
+					const res = await fetch(`${API}/health`);
+					healthResult.textContent = JSON.stringify(await res.json(), null, 2);
 				} catch (err) {
-					result.textContent = `Request failed: ${err}`;
+					healthResult.textContent = `Request failed: ${err}`;
 				} finally {
-					button.disabled = false;
+					healthButton.disabled = false;
+				}
+			});
+
+			// Create record (+ CSV in R2)
+			const createButton = $<HTMLButtonElement>("create-button");
+			const createResult = $<HTMLPreElement>("create-result");
+			const createDownload = $<HTMLAnchorElement>("create-download");
+			createButton.addEventListener("click", async () => {
+				createButton.disabled = true;
+				createDownload.hidden = true;
+				createResult.textContent = "Creating…";
+				try {
+					const res = await fetch(`${API}/clicks`, { method: "POST" });
+					const body = await res.json();
+					createResult.textContent = JSON.stringify(body, null, 2);
+					if (res.ok) {
+						createDownload.href = body.file_url;
+						createDownload.hidden = false;
+					}
+				} catch (err) {
+					createResult.textContent = `Request failed: ${err}`;
+				} finally {
+					createButton.disabled = false;
+				}
+			});
+
+			// Download by file ID
+			const downloadForm = $<HTMLFormElement>("download-form");
+			const fileIdInput = $<HTMLInputElement>("file-id");
+			const downloadResult = $<HTMLPreElement>("download-result");
+			downloadForm.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				const fileId = fileIdInput.value.trim();
+				if (!fileId) return;
+				downloadResult.textContent = "Downloading…";
+				try {
+					const res = await fetch(`${API}/files/${encodeURIComponent(fileId)}`);
+					if (!res.ok) {
+						const body = await res.json().catch(() => ({}));
+						downloadResult.textContent = body.error ?? `Download failed (${res.status})`;
+						return;
+					}
+					const url = URL.createObjectURL(await res.blob());
+					const link = document.createElement("a");
+					link.href = url;
+					link.download = `${fileId}.csv`;
+					link.click();
+					URL.revokeObjectURL(url);
+					downloadResult.textContent = "";
+				} catch (err) {
+					downloadResult.textContent = `Request failed: ${err}`;
 				}
 			});
 		</script>

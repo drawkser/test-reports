@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "back",
+	"name": "test-reports-back",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-29",
 	// mysql2 needs Node.js APIs (net, crypto, etc.)
@@ -14,8 +14,7 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "REPLACE_WITH_D1_DATABASE_NAME",
-			"database_id": "REPLACE_WITH_D1_DATABASE_ID"
+			"database_name": "test-reports-db"
 		}
 	]
 }

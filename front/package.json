@@ -1,5 +1,5 @@
 {
-  "name": "front",
+  "name": "test-reports-front",
   "type": "module",
   "version": "0.0.1",
   "engines": {
@@ -9,9 +9,13 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "deploy": "astro build && wrangler deploy"
   },
   "dependencies": {
     "astro": "^7.4.13"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
   }
 }

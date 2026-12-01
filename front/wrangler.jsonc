@@ -1,0 +1,10 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "test-reports-front",
+	"compatibility_date": "2026-11-29",
+	// Static Astro build served by Cloudflare (no Worker code)
+	"assets": {
+		"directory": "./dist",
+		"not_found_handling": "404-page"
+	}
+}

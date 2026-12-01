@@ -1,0 +1,21 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "back",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-29",
+	// mysql2 needs Node.js APIs (net, crypto, etc.)
+	"compatibility_flags": ["nodejs_compat"],
+	// Keep variables set in the Cloudflare dashboard when deploying.
+	"keep_vars": true,
+	"observability": {
+		"enabled": true
+	},
+	"upload_source_maps": true,
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "REPLACE_WITH_D1_DATABASE_NAME",
+			"database_id": "REPLACE_WITH_D1_DATABASE_ID"
+		}
+	]
+}

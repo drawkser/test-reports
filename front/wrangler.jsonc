@@ -1,12 +1,16 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "test-reports-front",
+	"main": "worker/index.ts",
 	"compatibility_date": "2026-11-29",
 	"workers_dev": true,
 	"preview_urls": true,
-	// Static Astro build served by Cloudflare (no Worker code)
+	// Static Astro build; only /api/* runs the Worker (forwarded to the back Worker).
 	"assets": {
 		"directory": "./dist",
-		"not_found_handling": "404-page"
-	}
+		"binding": "ASSETS",
+		"not_found_handling": "404-page",
+		"run_worker_first": ["/api/*"]
+	},
+	"services": [{ "binding": "API", "service": "test-reports-back" }]
 }

@@ -61,6 +61,10 @@ export interface UnavailableReport extends ReportBase {
 		storedProcedures: string[];
 		/** Data (tables/fields) the NXT database doesn't have. */
 		missingInNxt: string[];
+		/** How the legacy report gets its data and exactly what is missing to rebuild it. */
+		details: string;
+		/** Legacy source files to start from (LegacyWorkstation/CCSWorkstationLegacy/SourceCode). */
+		legacySources: string[];
 	};
 }
 

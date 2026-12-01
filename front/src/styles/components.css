@@ -205,6 +205,12 @@
 	border-color: var(--c-danger);
 }
 
+.input--sm {
+	height: 30px;
+	padding: 0 8px;
+	font-size: 0.8125rem;
+}
+
 .input--mono {
 	font-family: var(--font-mono);
 	font-size: 0.8438rem;
@@ -312,6 +318,12 @@
 
 .alert .icon {
 	margin-top: 1px;
+}
+
+.alert--info {
+	background: var(--c-accent-soft);
+	border-color: var(--c-accent-border);
+	color: var(--c-navy-800);
 }
 
 .alert--error {

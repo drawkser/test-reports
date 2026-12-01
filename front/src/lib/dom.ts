@@ -62,3 +62,27 @@ export function nextId(prefix: string): string {
 export function prefersReducedMotion(): boolean {
 	return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
+
+/**
+ * Scrolls the page so `el` sits just below the sticky top bar.
+ * Deliberately avoids Element.scrollIntoView(), which also scrolls every
+ * clipped ancestor and can leave the layout shifted in Safari.
+ */
+export function scrollToElement(el: HTMLElement): void {
+	if (!el.isConnected) return;
+	const topbar = document.querySelector<HTMLElement>(".topbar");
+	const offset = (topbar?.offsetHeight ?? 0) + 16;
+	const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - offset);
+	window.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+}
+
+/** Focuses without letting the browser scroll; reveals the element itself only when asked. */
+export function focusElement(el: HTMLElement | null | undefined, reveal = false): void {
+	if (!el) return;
+	el.focus({ preventScroll: true });
+	if (!reveal) return;
+	const rect = el.getBoundingClientRect();
+	const topbar = document.querySelector<HTMLElement>(".topbar");
+	const top = topbar?.offsetHeight ?? 0;
+	if (rect.top < top + 8 || rect.bottom > window.innerHeight - 8) scrollToElement(el);
+}

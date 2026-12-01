@@ -2,12 +2,29 @@
 import Icon from "./Icon.astro";
 ---
 
-<section id="view-history" class="history" aria-labelledby="history-title">
-	<div class="card">
-		<div class="card__head">
-			<div>
-				<h2 id="history-title">Recent reports</h2>
-				<p class="card__sub">The 20 most recently generated reports, newest first.</p>
+<!--
+	One panel, two scopes (scripts/history.ts): every report ("All reports") or the selected report only.
+	Wide screens: master–detail — the list on the left, a sticky viewer for the selected item on the right.
+	Narrower screens: the list alone, each item with its own download actions.
+-->
+<section id="view-history" class="history" aria-labelledby="history-title" hidden>
+	<header class="page-head" id="history-head" hidden>
+		<p class="eyebrow">History</p>
+		<div class="page-head__title"><h1>All reports</h1></div>
+		<p class="lead">Every report generated in Reports Center, newest first. Select one to preview it.</p>
+	</header>
+
+	<div class="history__bar">
+		<div class="history__heading">
+			<h2 id="history-title">History</h2>
+			<p class="card__sub" id="history-sub"></p>
+		</div>
+		<div class="history__tools">
+			<div class="history__filter" id="history-filter-wrap" hidden>
+				<label class="sr-only" for="history-filter">Filter by report</label>
+				<select id="history-filter" class="input input--sm">
+					<option value="">All reports</option>
+				</select>
 			</div>
 			<button type="button" class="btn btn--secondary btn--sm" id="history-refresh">
 				<span class="spinner" aria-hidden="true"></span>
@@ -15,21 +32,13 @@ import Icon from "./Icon.astro";
 				Refresh
 			</button>
 		</div>
-		<div class="table-wrap" tabindex="0" role="region" aria-labelledby="history-title">
-			<table class="table">
-				<thead>
-					<tr>
-						<th scope="col">Report</th>
-						<th scope="col">Parameters</th>
-						<th scope="col">Generated</th>
-						<th scope="col" class="num">Rows</th>
-						<th scope="col">File ID</th>
-						<th scope="col">Actions</th>
-					</tr>
-				</thead>
-				<tbody id="history-body"></tbody>
-			</table>
-		</div>
-		<p class="sr-only" id="history-status" aria-live="polite"></p>
 	</div>
+
+	<div class="history__split">
+		<div class="card history__list-card">
+			<ul class="hist-list" id="history-list" aria-labelledby="history-title"></ul>
+		</div>
+		<div class="history__viewer" id="history-viewer" role="region" aria-label="Selected report"></div>
+	</div>
+	<p class="sr-only" id="history-status" aria-live="polite"></p>
 </section>

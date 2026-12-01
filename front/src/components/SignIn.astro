@@ -1,0 +1,73 @@
+---
+import Icon from "./Icon.astro";
+---
+
+<div class="signin" id="signin" hidden>
+	<div class="signin__inner">
+		<div class="signin__brand">
+			<svg width="40" height="40" viewBox="0 0 32 32" aria-hidden="true">
+				<rect width="32" height="32" rx="7" fill="#0c2340"></rect>
+				<path d="M10 22V15M16 22V10M22 22v-5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"></path>
+			</svg>
+			<div>
+				<p class="signin__product">Reports Center</p>
+				<p class="signin__org">Register of Deeds</p>
+			</div>
+		</div>
+
+		<form class="card signin__card" id="signin-form" novalidate aria-labelledby="signin-title">
+			<h1 id="signin-title">Sign in</h1>
+			<p class="signin__lead">Sign in with your NXT account</p>
+
+			<div class="alert alert--info" id="signin-notice" role="status" hidden></div>
+			<div class="alert alert--error" id="signin-error" role="alert" hidden></div>
+
+			<div class="field">
+				<label class="field__label" for="signin-username">Username</label>
+				<input
+					id="signin-username"
+					name="username"
+					class="input"
+					type="text"
+					autocomplete="username"
+					autocapitalize="none"
+					autocorrect="off"
+					spellcheck="false"
+					aria-required="true"
+				/>
+			</div>
+
+			<div class="field">
+				<label class="field__label" for="signin-password">Password</label>
+				<div class="password">
+					<input
+						id="signin-password"
+						name="password"
+						class="input"
+						type="password"
+						autocomplete="current-password"
+						aria-required="true"
+					/>
+					<button
+						type="button"
+						class="password__toggle"
+						id="signin-toggle"
+						aria-label="Show password"
+						aria-pressed="false"
+						aria-controls="signin-password"
+					>
+						<span class="password__icon password__icon--show"><Icon name="eye" size={18} /></span>
+						<span class="password__icon password__icon--hide"><Icon name="eye-off" size={18} /></span>
+					</button>
+				</div>
+			</div>
+
+			<button type="submit" class="btn btn--primary btn--lg signin__submit" id="signin-submit">
+				<span class="spinner" aria-hidden="true"></span>
+				<span id="signin-submit-label">Sign in</span>
+			</button>
+		</form>
+
+		<p class="signin__foot">For authorized Register of Deeds staff only.</p>
+	</div>
+</div>

@@ -1,3 +1,4 @@
+import { getSessionUser, login, logout, type SessionUser } from "./auth";
 import { missingNxtConfig, withNxt } from "./nxt";
 import { ReportInputError } from "./reports/common";
 import { getReport, REPORTS } from "./reports/registry";
@@ -18,6 +19,7 @@ type ReportRow = {
 	file_id: string;
 	formats: string | null;
 	summary: string | null;
+	generated_by: string | null;
 };
 
 const CONTENT_TYPES: Record<Format, string> = {
@@ -35,8 +37,14 @@ function corsHeaders(env: Env): Record<string, string> {
 	};
 }
 
-function json(env: Env, body: unknown, status = 200): Response {
-	return Response.json(body, { status, headers: corsHeaders(env) });
+function json(env: Env, body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+	return Response.json(body, { status, headers: { ...corsHeaders(env), ...headers } });
+}
+
+/** Public base URL of the API: the front origin + "/api" when called through the front Worker. */
+function apiBase(request: Request): string {
+	const url = new URL(request.url);
+	return url.origin + (url.pathname === "/api" || url.pathname.startsWith("/api/") ? "/api" : "");
 }
 
 const reportKey = (fileId: string, format: Format) => `reports/${fileId}.${format}`;
@@ -75,7 +83,7 @@ async function health(env: Env): Promise<Response> {
 async function createClick(request: Request, env: Env): Promise<Response> {
 	const fileId = crypto.randomUUID();
 	const createdAt = new Date().toISOString();
-	const fileUrl = `${new URL(request.url).origin}/files/${fileId}`;
+	const fileUrl = `${apiBase(request)}/files/${fileId}`;
 
 	const click = await env.DB.prepare(
 		"INSERT INTO clicks (created_at, file_id, file_url) VALUES (?, ?, ?) RETURNING *",
@@ -125,12 +133,13 @@ function toGeneratedReport(row: ReportRow, origin: string) {
 		files: { pdf: url("pdf"), csv: url("csv") },
 		// null for reports generated before summaries were stored.
 		summary: parseJson<ReportSummary | null>(row.summary, null),
+		generated_by: row.generated_by,
 	};
 }
 
-const REPORT_COLUMNS = "id, report, params, created_at, file_id, formats, summary";
+const REPORT_COLUMNS = "id, report, params, created_at, file_id, formats, summary, generated_by";
 
-async function generateReport(reportId: string, request: Request, env: Env): Promise<Response> {
+async function generateReport(reportId: string, request: Request, env: Env, user: SessionUser): Promise<Response> {
 	const report = getReport(reportId);
 	if (!report) return json(env, { error: "Unknown report" }, 404);
 	if (report.status !== "available") {
@@ -165,21 +174,22 @@ async function generateReport(reportId: string, request: Request, env: Env): Pro
 
 	try {
 		const row = await env.DB.prepare(
-			`INSERT INTO reports (report, params, created_at, file_id, file_url, formats, summary)
-			 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${REPORT_COLUMNS}`,
+			`INSERT INTO reports (report, params, created_at, file_id, file_url, formats, summary, generated_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${REPORT_COLUMNS}`,
 		)
 			.bind(
 				report.id,
 				JSON.stringify(params),
 				now.toISOString(),
 				fileId,
-				`${new URL(request.url).origin}/files/${fileId}`,
+				`${apiBase(request)}/files/${fileId}`,
 				JSON.stringify(formats),
 				JSON.stringify(output.summary),
+				user.username,
 			)
 			.first<ReportRow>();
 		if (!row) throw new Error("Insert returned no row");
-		return json(env, toGeneratedReport(row, new URL(request.url).origin), 201);
+		return json(env, toGeneratedReport(row, apiBase(request)), 201);
 	} catch (err) {
 		// Don't leave orphaned files without a record.
 		await Promise.all(formats.map((f) => env.FILES.delete(reportKey(fileId, f)).catch(() => {})));
@@ -190,12 +200,16 @@ async function generateReport(reportId: string, request: Request, env: Env): Pro
 async function reportHistory(request: Request, env: Env): Promise<Response> {
 	const url = new URL(request.url);
 	const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 100);
-	const { results } = await env.DB.prepare(
-		`SELECT ${REPORT_COLUMNS} FROM reports ORDER BY id DESC LIMIT ?`,
-	)
-		.bind(limit)
-		.all<ReportRow>();
-	return json(env, { items: results.map((row) => toGeneratedReport(row, url.origin)) });
+	// Optional ?report=<id> limits the history to one report.
+	const reportId = url.searchParams.get("report");
+	const stmt = reportId
+		? env.DB.prepare(`SELECT ${REPORT_COLUMNS} FROM reports WHERE report = ? ORDER BY id DESC LIMIT ?`).bind(
+				reportId,
+				limit,
+			)
+		: env.DB.prepare(`SELECT ${REPORT_COLUMNS} FROM reports ORDER BY id DESC LIMIT ?`).bind(limit);
+	const { results } = await stmt.all<ReportRow>();
+	return json(env, { items: results.map((row) => toGeneratedReport(row, apiBase(request))) });
 }
 
 async function findReportRow(env: Env, fileId: string): Promise<ReportRow | null> {
@@ -205,7 +219,7 @@ async function findReportRow(env: Env, fileId: string): Promise<ReportRow | null
 async function fileInfo(fileId: string, request: Request, env: Env): Promise<Response> {
 	const row = await findReportRow(env, fileId);
 	if (!row) return json(env, { error: "File not found" }, 404);
-	return json(env, toGeneratedReport(row, new URL(request.url).origin));
+	return json(env, toGeneratedReport(row, apiBase(request)));
 }
 
 // Downloads a stored file (report PDF/CSV or click CSV) by its file_id.
@@ -246,7 +260,9 @@ async function downloadFile(fileId: string, request: Request, env: Env): Promise
 
 export default {
 	async fetch(request, env): Promise<Response> {
-		const { pathname } = new URL(request.url);
+		const rawPath = new URL(request.url).pathname;
+		// The front Worker forwards /api/* here (same origin); direct calls have no prefix.
+		const pathname = rawPath === "/api" || rawPath.startsWith("/api/") ? rawPath.slice(4) || "/" : rawPath;
 		const { method } = request;
 
 		if (method === "OPTIONS") {
@@ -254,7 +270,18 @@ export default {
 		}
 
 		try {
+			// Public endpoints.
 			if (method === "GET" && pathname === "/health") return await health(env);
+			if (method === "POST" && pathname === "/auth/login") {
+				return await login(request, env, (body, status, headers) => json(env, body, status, headers));
+			}
+			if (method === "POST" && pathname === "/auth/logout") return logout(request);
+
+			// Everything else requires a signed-in NXT user.
+			const user = await getSessionUser(request, env);
+			if (!user) return json(env, { error: "Unauthorized" }, 401);
+
+			if (method === "GET" && pathname === "/auth/me") return json(env, { user });
 			if (method === "POST" && pathname === "/clicks") return await createClick(request, env);
 			if (method === "GET" && pathname === "/reports") {
 				// Static per deployment: let browsers reuse it for a few minutes.
@@ -265,7 +292,7 @@ export default {
 			if (method === "GET" && pathname === "/reports/history") return await reportHistory(request, env);
 
 			const generate = pathname.match(/^\/reports\/([a-z0-9-]+)$/);
-			if (method === "POST" && generate) return await generateReport(generate[1], request, env);
+			if (method === "POST" && generate) return await generateReport(generate[1], request, env, user);
 
 			const info = pathname.match(/^\/files\/([^/]+)\/info$/);
 			if (method === "GET" && info) return await fileInfo(decodeURIComponent(info[1]), request, env);

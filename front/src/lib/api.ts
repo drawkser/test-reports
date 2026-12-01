@@ -1,6 +1,7 @@
 /**
  * Typed client for the Reports API.
- * The base URL is baked in at build time from PUBLIC_API_URL.
+ * The API is same-origin under /api: Astro proxies it in development and the
+ * front Worker forwards it in production. The session is an HttpOnly cookie.
  */
 
 export type ReportFormat = "pdf" | "csv";
@@ -27,6 +28,10 @@ export interface ReportBlockers {
 	storedProcedures: string[];
 	/** Data, tables or fields that NXT lacks. */
 	missingInNxt: string[];
+	/** How the legacy report gets its data and exactly what is missing. */
+	details?: string;
+	/** Legacy VB source files to start from. */
+	legacySources?: string[];
 }
 
 export interface ReportDefinition {
@@ -54,6 +59,8 @@ export interface GeneratedReport {
 	report: { id: string; title: string };
 	params: Record<string, string>;
 	created_at: string;
+	/** Username of whoever generated it; null for reports made before sign-in existed. */
+	generated_by: string | null;
 	files: { pdf: string | null; csv: string | null };
 	summary: { rows: number; totals: ReportTotal[] } | null;
 }
@@ -80,7 +87,20 @@ export class ApiError extends Error {
 	}
 }
 
-export const API_BASE = String(import.meta.env.PUBLIC_API_URL ?? "").replace(/\/+$/, "");
+export const API_BASE = "/api";
+
+export interface User {
+	id: number | string;
+	username: string;
+	name: string;
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Called whenever a request (other than sign-in itself) is rejected with 401. */
+export function onUnauthorized(handler: () => void): void {
+	unauthorizedHandler = handler;
+}
 
 interface RequestOptions {
 	method?: "GET" | "POST";
@@ -88,10 +108,14 @@ interface RequestOptions {
 	timeoutMs?: number;
 	/** Per-status fallback messages when the response has no usable `error`. */
 	messages?: Record<number, string>;
+	/** Set for calls where 401 is an expected answer (session check, sign-in). */
+	silent401?: boolean;
+	/** Set for calls that answer 204 with no body. */
+	noContent?: boolean;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-	const { method = "GET", body, timeoutMs = 20_000, messages = {} } = options;
+	const { method = "GET", body, timeoutMs = 20_000, messages = {}, silent401 = false, noContent = false } = options;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -99,6 +123,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 	try {
 		res = await fetch(`${API_BASE}${path}`, {
 			method,
+			credentials: "same-origin",
 			signal: controller.signal,
 			headers: body === undefined ? undefined : { "Content-Type": "application/json" },
 			body: body === undefined ? undefined : JSON.stringify(body),
@@ -116,6 +141,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 	const data: unknown = await res.json().catch(() => null);
 
+	if (res.status === 401 && !silent401) {
+		unauthorizedHandler?.();
+		throw new ApiError("Your session has expired. Sign in again.", 401);
+	}
+
 	if (!res.ok) {
 		const serverMessage =
 			data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
@@ -129,6 +159,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 		}
 		throw new ApiError(message || `Request failed (${res.status}).`, res.status);
 	}
+	if (noContent) return undefined as T;
 	if (data === null) throw new ApiError("The reports service returned an unreadable response.", res.status);
 	return data as T;
 }
@@ -137,12 +168,41 @@ function normalizeReport(raw: GeneratedReport): GeneratedReport {
 	return {
 		...raw,
 		report: raw.report ?? { id: "", title: "Report" },
+		generated_by: raw.generated_by ?? null,
 		params: raw.params ?? {},
 		files: { pdf: raw.files?.pdf ?? null, csv: raw.files?.csv ?? null },
 		summary: raw.summary
 			? { rows: Number(raw.summary.rows) || 0, totals: raw.summary.totals ?? [] }
 			: null,
 	};
+}
+
+/** Current session's user, or null when not signed in. */
+export async function getSession(): Promise<User | null> {
+	try {
+		const data = await request<{ user: User }>("/auth/me", { silent401: true, timeoutMs: 15_000 });
+		return data.user ?? null;
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 401) return null;
+		throw err;
+	}
+}
+
+export async function login(username: string, password: string): Promise<User> {
+	const data = await request<{ user: User }>("/auth/login", {
+		method: "POST",
+		body: { username, password },
+		silent401: true,
+		messages: {
+			401: "The username or password is incorrect.",
+			429: "Too many sign-in attempts. Wait a moment and try again.",
+		},
+	});
+	return data.user;
+}
+
+export async function logout(): Promise<void> {
+	await request<void>("/auth/logout", { method: "POST", noContent: true, silent401: true });
 }
 
 export async function getHealth(): Promise<Health> {
@@ -173,8 +233,11 @@ export async function generateReport(
 	return normalizeReport(data);
 }
 
-export async function getHistory(limit = 20): Promise<GeneratedReport[]> {
-	const data = await request<{ items: GeneratedReport[] }>(`/reports/history?limit=${limit}`);
+/** Generated reports, newest first; pass `reportId` for one report's history. */
+export async function getHistory(reportId: string | null = null, limit = 20): Promise<GeneratedReport[]> {
+	const query = new URLSearchParams({ limit: String(limit) });
+	if (reportId) query.set("report", reportId);
+	const data = await request<{ items: GeneratedReport[] }>(`/reports/history?${query}`);
 	return (data.items ?? []).map(normalizeReport);
 }
 
@@ -186,7 +249,7 @@ export async function getFileInfo(fileId: string): Promise<GeneratedReport> {
 /** PDF URL that renders in the browser instead of downloading. */
 export function inlineUrl(fileUrl: string): string {
 	try {
-		const url = new URL(fileUrl);
+		const url = new URL(fileUrl, window.location.origin);
 		url.searchParams.set("disposition", "inline");
 		return url.toString();
 	} catch {

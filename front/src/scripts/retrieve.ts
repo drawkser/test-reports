@@ -1,5 +1,5 @@
 import { ApiError, getFileInfo, type ReportDefinition } from "../lib/api";
-import { byId, h, icon } from "../lib/dom";
+import { byId, focusElement, h, icon } from "../lib/dom";
 import { createResultCard } from "./result-card";
 
 export interface RetrieveController {
@@ -44,7 +44,7 @@ export function initRetrieve(getDefinition: (id: string) => ReportDefinition | u
 		const fileId = extractFileId(raw);
 		if (!fileId) {
 			setFieldError("Enter a File ID.");
-			input.focus();
+			focusElement(input, true);
 			return;
 		}
 		setFieldError("");
@@ -98,7 +98,7 @@ export function initRetrieve(getDefinition: (id: string) => ReportDefinition | u
 			void run(fileId);
 		},
 		focus() {
-			input.focus({ preventScroll: true });
+			focusElement(input);
 		},
 	};
 }

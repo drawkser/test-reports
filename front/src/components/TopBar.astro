@@ -37,4 +37,22 @@ import Icon from "./Icon.astro";
 			<p class="status__checked" id="status-checked"></p>
 		</div>
 	</div>
+
+	<div class="usermenu" id="usermenu" hidden>
+		<button type="button" class="usermenu__btn" id="user-btn" aria-haspopup="true" aria-expanded="false" aria-controls="user-pop">
+			<span class="usermenu__avatar" id="user-initials" aria-hidden="true"></span>
+			<span class="usermenu__name" id="user-name"></span>
+			<Icon name="chevron" size={14} />
+		</button>
+		<div class="usermenu__pop" id="user-pop" hidden>
+			<p class="usermenu__label">Signed in as</p>
+			<p class="usermenu__fullname" id="user-fullname"></p>
+			<p class="usermenu__username" id="user-username"></p>
+			<button type="button" class="btn btn--secondary usermenu__signout" id="signout-btn">
+				<span class="spinner" aria-hidden="true"></span>
+				<Icon name="logout" size={16} />
+				Sign out
+			</button>
+		</div>
+	</div>
 </header>

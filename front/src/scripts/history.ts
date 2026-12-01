@@ -1,69 +1,119 @@
-import { ApiError, getHistory, type GeneratedReport, type ReportDefinition } from "../lib/api";
-import { byId, h, icon } from "../lib/dom";
+import { ApiError, getHistory, isAvailable, type GeneratedReport, type ReportDefinition } from "../lib/api";
+import { byId, focusElement, h, icon } from "../lib/dom";
 import { copyButton } from "../lib/feedback";
 import { formatDateTime, formatNumber, formatParams, parseTimestamp, truncateId } from "../lib/format";
-import { downloadLink } from "./result-card";
+import { createResultCard, downloadLink } from "./result-card";
 
 const LIMIT = 20;
-const COLUMNS = 6;
+/** From this width the list and the viewer sit side by side (keep in sync with views.css). */
+const SPLIT_QUERY = "(min-width: 1180px)";
 
 export interface HistoryController {
-	/** Reloads the table; `highlightFileId` briefly marks the newly generated row. */
-	refresh(highlightFileId?: string): Promise<void>;
-	/** Re-renders rows once catalog labels become available. */
-	rerender(): void;
+	/** Shows one report's history, or every report's when `report` is null. */
+	setScope(report: ReportDefinition | null): void;
+	/** Fills the "All reports" filter once the catalog is known. */
+	setReports(reports: ReportDefinition[]): void;
+	/** Drops cached lists and reloads the visible one, selecting `selectFileId` (the new report). */
+	invalidate(selectFileId?: string): void;
 }
 
 export function initHistory(getDefinition: (id: string) => ReportDefinition | undefined): HistoryController {
-	const body = byId<HTMLTableSectionElement>("history-body");
+	const section = byId("view-history");
+	const head = byId("history-head");
+	const title = byId("history-title");
+	const sub = byId("history-sub");
+	const filterWrap = byId("history-filter-wrap");
+	const filter = byId<HTMLSelectElement>("history-filter");
+	const list = byId<HTMLUListElement>("history-list");
+	const viewer = byId("history-viewer");
 	const status = byId("history-status");
 	const refreshBtn = byId<HTMLButtonElement>("history-refresh");
-	let items: GeneratedReport[] | null = null;
+	const split = window.matchMedia(SPLIT_QUERY);
+
+	/** The report whose page is open, or null on the "All reports" view. */
+	let scope: ReportDefinition | null = null;
+	let started = false;
 	let requestSeq = 0;
+	let items: GeneratedReport[] = [];
+	/** File ID shown in the viewer. */
+	let selectedId: string | null = null;
+	let shownInViewer: string | null = null;
+	// One list per scope ("" = all reports), so moving between reports does not refetch.
+	const cache = new Map<string, GeneratedReport[]>();
 
-	const messageRow = (...children: (Node | string)[]) =>
-		h("tr", { class: "table__message" }, h("td", { colspan: COLUMNS }, h("div", { class: "table__message-inner" }, ...children)));
+	const currentKey = () => (scope ? scope.id : filter.value);
 
-	const skeleton = () => {
-		body.replaceChildren(
-			...Array.from({ length: 4 }, () =>
-				h("tr", { "aria-hidden": "true" }, ...Array.from({ length: COLUMNS }, () => h("td", null, h("span", { class: "skeleton" })))),
-			),
-		);
-	};
+	const message = (...children: (Node | string)[]) => h("li", { class: "hist-list__message" }, ...children);
 
-	const render = (highlight?: string) => {
-		if (!items) return;
-		if (items.length === 0) {
-			body.replaceChildren(messageRow("No reports have been generated yet. Reports you generate will appear here."));
+	const showViewer = () => {
+		const item = split.matches ? items.find((i) => i.file_id === selectedId) : undefined;
+		if (!item) {
+			shownInViewer = null;
+			viewer.replaceChildren(
+				split.matches && started
+					? h("div", { class: "card history__viewer-empty" }, icon("file", 22), h("p", null, "Select a report from the list to preview it here."))
+					: "",
+			);
 			return;
 		}
-		body.replaceChildren(...items.map((item) => row(item, item.file_id === highlight)));
+		if (shownInViewer === item.file_id) return;
+		shownInViewer = item.file_id;
+		// Swapped in place: the page never scrolls when moving from one report to the next.
+		viewer.replaceChildren(
+			createResultCard(item, { variant: "retrieved", compact: true, definition: getDefinition(item.report.id), previewOpen: true }),
+		);
+		viewer.scrollTop = 0;
 	};
 
-	const row = (item: GeneratedReport, highlight: boolean) => {
+	const select = (fileId: string) => {
+		selectedId = fileId;
+		for (const el of list.querySelectorAll<HTMLElement>(".hist-item")) {
+			const on = el.dataset.fileId === fileId;
+			el.classList.toggle("is-selected", on);
+			el.querySelector(".hist-item__main")?.setAttribute("aria-current", String(on));
+		}
+		showViewer();
+	};
+
+	const row = (item: GeneratedReport, isNew: boolean) => {
 		const def = getDefinition(item.report.id);
 		const generated = parseTimestamp(item.created_at);
-		const idText = h("span", { class: "idcell__value", title: item.file_id }, truncateId(item.file_id));
 		const context = `${item.report.title}, ${formatDateTime(item.created_at)}`;
+		const idText = h("span", { class: "idcell__value", title: item.file_id }, truncateId(item.file_id));
+
+		const main = h(
+			"button",
+			{ type: "button", class: "hist-item__main", "aria-current": String(item.file_id === selectedId) },
+			h("span", { class: "hist-item__title col-report" }, item.report.title),
+			h("span", { class: "hist-item__params" }, formatParams(item.params, def?.params)),
+			h(
+				"span",
+				{ class: "hist-item__meta" },
+				h("time", { datetime: generated?.toISOString() ?? null }, formatDateTime(item.created_at)),
+				h("span", null, item.generated_by ? `Generated by ${item.generated_by}` : "Generated by —"),
+				h("span", null, item.summary ? `${formatNumber(item.summary.rows)} rows` : "— rows"),
+			),
+		);
+		main.addEventListener("click", () => {
+			// Side by side: preview in place. Stacked: open the item's details page.
+			// Safari does not focus a clicked button; focus it so Up/Down continue from here.
+			focusElement(main);
+			if (split.matches) select(item.file_id);
+			else location.hash = `#/retrieve/${encodeURIComponent(item.file_id)}`;
+		});
 
 		return h(
-			"tr",
-			{ class: highlight ? "is-new" : null },
+			"li",
+			{ class: `hist-item${item.file_id === selectedId ? " is-selected" : ""}${isNew ? " is-new" : ""}`, "data-file-id": item.file_id },
+			main,
+			// Shown only in the stacked layout, where there is no viewer.
 			h(
-				"th",
-				{ scope: "row", class: "table__title" },
-				def ? h("a", { href: `#/reports/${encodeURIComponent(def.id)}` }, item.report.title) : item.report.title,
-			),
-			h("td", { "data-label": "Parameters" }, formatParams(item.params, def?.params)),
-			h("td", { class: "nowrap", "data-label": "Generated" }, h("time", { datetime: generated?.toISOString() ?? null }, formatDateTime(item.created_at))),
-			h("td", { class: "num", "data-label": "Rows" }, item.summary ? formatNumber(item.summary.rows) : "—"),
-			h(
-				"td",
-				{ "data-label": "File ID" },
+				"div",
+				{ class: "hist-item__actions" },
 				h(
 					"div",
 					{ class: "idcell" },
+					h("span", { class: "idcell__label" }, "File ID"),
 					idText,
 					copyButton(item.file_id, {
 						ariaLabel: `Copy File ID ${item.file_id}`,
@@ -75,47 +125,81 @@ export function initHistory(getDefinition: (id: string) => ReportDefinition | un
 						},
 					}),
 				),
-			),
-			h(
-				"td",
-				{ class: "table__actions-cell" },
 				h(
 					"div",
-					{ class: "table__actions" },
+					{ class: "hist-item__buttons" },
 					item.files.pdf ? downloadLink(item.files.pdf, "PDF", { size: "sm", context }) : null,
 					item.files.csv ? downloadLink(item.files.csv, "CSV", { size: "sm", context }) : null,
-					h(
-						"a",
-						{ class: "btn btn--ghost btn--sm", href: `#/retrieve/${encodeURIComponent(item.file_id)}`, "aria-label": `View details — ${context}` },
-						"Details",
-					),
 				),
 			),
 		);
 	};
 
-	const refresh = async (highlightFileId?: string) => {
-		const seq = ++requestSeq;
-		refreshBtn.classList.add("is-loading");
-		refreshBtn.setAttribute("aria-disabled", "true");
-		if (!items) skeleton();
-		try {
-			const next = await getHistory(LIMIT);
-			if (seq !== requestSeq) return;
-			items = next;
-			render(highlightFileId);
-			status.textContent = `Recent reports updated. ${items.length} shown.`;
-		} catch (err) {
-			if (seq !== requestSeq) return;
-			const message = err instanceof ApiError ? err.message : "Recent reports could not be loaded.";
-			items = null;
-			body.replaceChildren(
-				messageRow(
-					h("span", { class: "table__error" }, icon("alert", 16), `Recent reports could not be loaded. ${message}`),
-					h("button", { type: "button", class: "btn btn--secondary btn--sm", onclick: () => void refresh() }, "Try again"),
+	const render = (next: GeneratedReport[], newId?: string) => {
+		items = next;
+		// Keep the current selection if it is still listed; otherwise the newest item.
+		if (newId && items.some((i) => i.file_id === newId)) selectedId = newId;
+		else if (!items.some((i) => i.file_id === selectedId)) selectedId = items[0]?.file_id ?? null;
+
+		if (items.length === 0) {
+			list.replaceChildren(
+				message(
+					scope
+						? "This report has not been generated yet. Reports you generate will appear here."
+						: filter.value
+							? "No generated reports match this filter."
+							: "No reports have been generated yet.",
 				),
 			);
-			status.textContent = "Recent reports could not be loaded.";
+		} else {
+			list.replaceChildren(...items.map((item) => row(item, item.file_id === newId)));
+		}
+		showViewer();
+	};
+
+	const load = async (force: boolean, newId?: string) => {
+		const key = currentKey();
+		const seq = ++requestSeq;
+		const cached = cache.get(key);
+		if (cached && !force) {
+			refreshBtn.classList.remove("is-loading");
+			refreshBtn.removeAttribute("aria-disabled");
+			render(cached);
+			return;
+		}
+
+		refreshBtn.classList.add("is-loading");
+		refreshBtn.setAttribute("aria-disabled", "true");
+		if (cached) {
+			render(cached);
+		} else {
+			items = [];
+			list.replaceChildren(
+				...Array.from({ length: 3 }, () =>
+					h("li", { class: "hist-list__skeleton", "aria-hidden": "true" }, h("span", { class: "skeleton" }), h("span", { class: "skeleton" })),
+				),
+			);
+			shownInViewer = null;
+			viewer.replaceChildren();
+		}
+		try {
+			const fetched = await getHistory(key || null, LIMIT);
+			cache.set(key, fetched);
+			if (seq !== requestSeq) return;
+			render(fetched, newId);
+			status.textContent = `History updated. ${fetched.length} shown.`;
+		} catch (err) {
+			if (seq !== requestSeq) return;
+			const text = err instanceof ApiError ? err.message : "";
+			items = [];
+			list.replaceChildren(
+				message(
+					h("span", { class: "hist-list__error" }, icon("alert", 16), `History could not be loaded. ${text}`.trim()),
+					h("button", { type: "button", class: "btn btn--secondary btn--sm", onclick: () => void load(true) }, "Try again"),
+				),
+			);
+			showViewer();
+			status.textContent = "History could not be loaded.";
 		} finally {
 			if (seq === requestSeq) {
 				refreshBtn.classList.remove("is-loading");
@@ -124,9 +208,57 @@ export function initHistory(getDefinition: (id: string) => ReportDefinition | un
 		}
 	};
 
-	refreshBtn.addEventListener("click", () => {
-		if (refreshBtn.getAttribute("aria-disabled") !== "true") void refresh();
+	// Up/Down (and Home/End) move through the list; side by side, the viewer follows.
+	list.addEventListener("keydown", (event) => {
+		const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+		if (!keys.includes(event.key) || !(event.target as HTMLElement).classList.contains("hist-item__main")) return;
+		const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>(".hist-item__main"));
+		const index = buttons.indexOf(event.target as HTMLButtonElement);
+		const nextIndex =
+			event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
+		const next = buttons[nextIndex];
+		if (!next) return;
+		event.preventDefault();
+		focusElement(next, true);
+		const fileId = next.closest<HTMLElement>(".hist-item")?.dataset.fileId;
+		if (split.matches && fileId) select(fileId);
 	});
 
-	return { refresh, rerender: () => render() };
+	refreshBtn.addEventListener("click", () => {
+		if (refreshBtn.getAttribute("aria-disabled") !== "true") void load(true);
+	});
+	filter.addEventListener("change", () => void load(false));
+	// Crossing the breakpoint adds or removes the viewer.
+	split.addEventListener("change", () => showViewer());
+
+	return {
+		setScope(report) {
+			const changed = !started || report?.id !== scope?.id;
+			scope = report;
+			started = true;
+			section.classList.toggle("history--single", report !== null);
+			head.hidden = report !== null;
+			filterWrap.hidden = report !== null;
+			title.textContent = report ? `History · ${report.title}` : "Generated reports";
+			sub.textContent = report
+				? `The ${LIMIT} most recent runs of this report, newest first.`
+				: `The ${LIMIT} most recent, newest first.`;
+			if (changed) void load(false);
+		},
+		setReports(reports) {
+			const chosen = filter.value;
+			filter.replaceChildren(
+				h("option", { value: "" }, "All reports"),
+				...reports.filter(isAvailable).map((r) => h("option", { value: r.id }, r.title)),
+			);
+			filter.value = chosen;
+			// Items rendered before the catalog arrived gain parameter labels.
+			const cached = cache.get(currentKey());
+			if (started && cached) render(cached);
+		},
+		invalidate(selectFileId) {
+			cache.clear();
+			if (started) void load(true, selectFileId);
+		},
+	};
 }

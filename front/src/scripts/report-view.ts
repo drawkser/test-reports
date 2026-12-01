@@ -6,7 +6,7 @@ import {
 	type ParamDef,
 	type ReportDefinition,
 } from "../lib/api";
-import { h, icon, nextId, prefersReducedMotion } from "../lib/dom";
+import { focusElement, h, icon, nextId, scrollToElement } from "../lib/dom";
 import { toast } from "../lib/feedback";
 import { findRange, parseIsoDate, toIsoDate } from "../lib/format";
 import { createResultCard } from "./result-card";
@@ -78,12 +78,13 @@ export function createReportView(
 		const blockers = def.blockers;
 		const procedures = blockers?.storedProcedures ?? [];
 		const missing = blockers?.missingInNxt ?? [];
+		const sources = blockers?.legacySources ?? [];
 		const chipList = (label: string, items: string[], mono: boolean) =>
 			items.length
 				? h(
 						"div",
 						{ class: "why__group" },
-						h("h3", { class: "why__label" }, label),
+						h("h4", { class: "why__label" }, label),
 						h("ul", { class: "why__chips" }, ...items.map((text) => h("li", { class: `tag${mono ? " tag--mono" : ""}` }, text))),
 					)
 				: null;
@@ -103,8 +104,26 @@ export function createReportView(
 						h("h2", { class: "why__reason" }, def.unavailableReason || "This report is not yet available"),
 					),
 				),
-				chipList("Requires stored procedures", procedures, true),
-				chipList("Missing in NXT", missing, false),
+				procedures.length || missing.length
+					? h(
+							"div",
+							{ class: "why__section" },
+							h("h3", { class: "why__heading" }, "What's needed"),
+							chipList("Requires stored procedures", procedures, true),
+							chipList("Missing in NXT", missing, false),
+						)
+					: null,
+				blockers?.details
+					? h("div", { class: "why__section" }, h("h3", { class: "why__heading" }, "Details"), h("p", { class: "why__details" }, blockers.details))
+					: null,
+				sources.length
+					? h(
+							"div",
+							{ class: "why__section" },
+							h("h3", { class: "why__heading" }, "Legacy source"),
+							h("ul", { class: "why__chips" }, ...sources.map((text) => h("li", { class: "tag tag--mono" }, text))),
+						)
+					: null,
 			),
 		);
 		return root;
@@ -221,7 +240,7 @@ export function createReportView(
 			if (a && b && a > b) fail(to, `${to.def.label} must be on or after ${from.def.label}.`);
 		}
 
-		(firstInvalid as Field | null)?.control.focus();
+		focusElement((firstInvalid as Field | null)?.control, true);
 		return !firstInvalid;
 	};
 
@@ -251,12 +270,11 @@ export function createReportView(
 		setBusy(true);
 		try {
 			const report = await generateReport(def.id, params);
-			resultRegion.replaceChildren(createResultCard(report, { variant: "generated", definition: def, previewOpen: true }));
+			resultRegion.replaceChildren(createResultCard(report, { variant: "generated", definition: def, previewOpen: !window.matchMedia("(min-width: 1180px)").matches }));
 			toast("Report generated");
 			callbacks.onGenerated(report);
-			if (resultRegion.isConnected) {
-				resultRegion.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-			}
+			// Only if this report is still the one on screen (the user may have moved on).
+			if (resultRegion.isConnected && !resultRegion.closest("[hidden]")) scrollToElement(resultRegion);
 		} catch (err) {
 			const message = err instanceof ApiError ? err.message : "Something went wrong while generating the report.";
 			formError.replaceChildren(

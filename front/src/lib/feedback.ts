@@ -26,10 +26,17 @@ async function writeClipboard(text: string): Promise<boolean> {
 		// Permission denied or unsupported: fall through to the legacy path.
 	}
 	const previous = document.activeElement as HTMLElement | null;
-	const area = h("textarea", { class: "sr-only", readonly: true, "aria-hidden": "true", tabindex: "-1" });
+	// Pinned to the viewport so selecting it can never scroll the page.
+	const area = h("textarea", {
+		readonly: true,
+		"aria-hidden": "true",
+		tabindex: "-1",
+		style: "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;",
+	});
 	area.value = text;
 	document.body.appendChild(area);
 	try {
+		area.focus({ preventScroll: true });
 		area.select();
 		return document.execCommand("copy");
 	} catch {

@@ -1,5 +1,5 @@
 import { isAvailable, type ReportDefinition } from "../lib/api";
-import { byId, h, icon } from "../lib/dom";
+import { byId, focusElement, h, icon } from "../lib/dom";
 
 type Filter = "all" | "available" | "unavailable";
 const FILTER_KEY = "reports.catalogFilter";
@@ -8,7 +8,7 @@ export interface SidebarController {
 	setReports(reports: ReportDefinition[]): void;
 	setError(message: string, retry: () => void): void;
 	setLoading(): void;
-	/** Marks the current route: a report id, "recent", "retrieve" or null. */
+	/** Marks the current route: a report id, "history", "retrieve" or null. */
 	setActive(key: string | null): void;
 	/** First report in display order, preferring available ones. */
 	firstReport(): ReportDefinition | undefined;
@@ -108,7 +108,7 @@ export function initSidebar(): SidebarController {
 				search.value = "";
 				filter = "all";
 				render();
-				search.focus();
+				focusElement(search);
 			});
 			list.replaceChildren(
 				h(
@@ -134,7 +134,7 @@ export function initSidebar(): SidebarController {
 					if (collapsed.has(category)) collapsed.delete(category);
 					else collapsed.add(category);
 					render();
-					list.querySelector<HTMLElement>(`[data-category="${CSS.escape(category)}"] .cat-group__toggle`)?.focus();
+					focusElement(list.querySelector<HTMLElement>(`[data-category="${CSS.escape(category)}"] .cat-group__toggle`));
 				});
 				sections.push(
 					h(
@@ -178,13 +178,15 @@ export function initSidebar(): SidebarController {
 		if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
 		event.preventDefault();
 		setDrawer(true);
-		search.focus();
+		focusElement(search);
 		search.select();
 	});
 
 	// Narrow screens: the sidebar becomes a drawer.
 	const setDrawer = (open: boolean) => {
 		sidebar.classList.toggle("is-open", open);
+		// The page behind the drawer must not scroll while it is open.
+		document.documentElement.classList.toggle("nav-open", open);
 		backdrop.hidden = !open;
 		toggle.setAttribute("aria-expanded", String(open));
 		toggle.setAttribute("aria-label", open ? "Close report navigation" : "Open report navigation");
@@ -197,7 +199,7 @@ export function initSidebar(): SidebarController {
 	document.addEventListener("keydown", (event) => {
 		if (event.key === "Escape" && sidebar.classList.contains("is-open")) {
 			setDrawer(false);
-			toggle.focus();
+			focusElement(toggle);
 		}
 	});
 

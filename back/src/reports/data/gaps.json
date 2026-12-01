@@ -1,0 +1,406 @@
+[
+	{
+		"id": "item-void",
+		"title": "Receipt item void tracking",
+		"summary": "Legacy could void a single receipt line (or a whole card receipt) and kept the row flagged with who/when; NXT has no void state and cannot remove or void items at all.",
+		"whatItIs": "In the old Workstation a cashier or ledger editor could 'void' a line on a saved receipt instead of deleting it. The row stayed in rcvreceiptitem with IsVoid='1', VoidedDate and VoidedBy, was excluded from the receipt total, and printed in a separate 'voided' section. Voiding every line of a processor-paid card receipt also triggered a card refund.",
+		"whyReportsNeedIt": "Ledger Detail prints voided lines in their own section; the ACH reports sort by IsVoid before receipt number; the Voided Receipt Item report is nothing but voided lines in a date range. Summaries filter IsVoid<>'1'.",
+		"legacySource": "rcvreceiptitem.IsVoid ('0'/'1'), VoidedDate ('yyyy/mm/dd' string), VoidedBy (receiver name). Set by CDALReceipt.SetIsVoid (UPDATE rcvreceiptitem SET IsVoid='1'...) from the Receiving/Ledger edit screen (ctlReceiving VoidItem/EditItem handlers); CRcvReceipt excludes voided items from ReceiptTotal. Each change also wrote an RcvAudit row.",
+		"nxtToday": "RcvReceiptItems (Data/CCSServerharmett/ReceiptItem.cs) has no IsVoid/VoidedAt/VoidedBy. UpdateReceiptLedgerUseCase.SynchronizeItemsAsync only updates or adds items — there is no delete/void path anywhere in NXT, so NXT-created receipts never have voided lines. RcvReceiptAudits.ItemChangesJson cannot substitute (no void event exists to audit). Precedent: vital records already use IsVoid/VoidedDate/VoidedBy (Data/CCSServerharmett/VitalRecords/VitalRecord.cs). The legacy back-sync model RcvReceiptItemLegacy (Data/CCSServerharmettLegacy/RcvreceiptItem.cs) has the columns but only writes '0'.",
+		"howToImplement": [
+			"Schema: add to RcvReceiptItem `bool IsVoid` (default false, NOT NULL), `DateTime? VoidedAt` (datetime(6)), `string? VoidedBy` (varchar(100)) and optional `int? VoidedByUserId` FK Users; add index (IsVoid, RcvReceiptId); create EF migration (e.g. AddVoidToRcvReceiptItems).",
+			"Write path: add `List<int> VoidedItemIds` to UpdateReceiptInLedgerDto; in UpdateReceiptLedgerUseCase set IsVoid/VoidedAt=UtcNow/VoidedBy=user for those ids, and change RecalculateReceiptFinancials (and the NotMapped RcvReceipt.ReceiptTotal) to sum LineTotal only where !IsVoid. Optionally set RcvReceiptPaymentItems.ReversedAmount = Amount for the voided item so fee-distribution reports net it out. LedgerReceiptAuditService will then record the IsVoid change in ItemChangesJson automatically (it diffs all scalar properties).",
+			"Legacy migration: rcvreceiptitem.IsVoid '1'→true else false; VoidedDate parsed as 'yyyy/MM/dd' → VoidedAt (blank/' ' → NULL); VoidedBy copied as text. Make sure voided legacy items are imported (not skipped) and that migrated RcvReceiptTotal already excludes them.",
+			"Report queries: summaries add `AND ri.IsVoid = 0`; ACH reports `ORDER BY ri.IsVoid, r.ReceiptNumber`; Voided Item report = `WHERE ri.IsVoid = 1 AND ri.VoidedAt BETWEEN ? AND ?` joined to RcvReceipts.",
+			"Shortcut until then: for NXT-era data the void flag is always 0, so the ACH reports (where void only changes sort order) can ship now treating every item as not voided; only migrated legacy voids would be misplaced."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Did the legacy→NXT migration import voided rcvreceiptitem rows as normal items, skip them, or drop them? (Determines whether old reports re-run in NXT double-count voided fees.)",
+			"Does the business still want line-level void in NXT, or is 'edit the item / delete the whole receipt' the intended replacement? If no void is wanted, only the migration columns are needed."
+		]
+	},
+	{
+		"id": "refunds",
+		"title": "Refund data",
+		"summary": "Legacy stored a refund amount and refund mailing address when an overpayment was refunded instead of given as change; NXT treats every overpayment as cash Change Due and its Refund property is a hard-coded 0.",
+		"whatItIs": "When a customer overpaid (usually by check), the cashier could press 'Refund' instead of giving change: the overpayment was saved as Refund, Change Due was forced to 0, and a refund mailing address was captured so the office could cut a refund check. Voiding a processor-paid card receipt also refunded through the card processor.",
+		"whyReportsNeedIt": "Daily Receipts (station/personnel/cash drawer) compute the cash column as ReceiptTotal − CheckAmount + Refund so overpaid checks don't show negative cash. The Refund Report lists receipts with a refund, send-to name, address and amount. Ledger Detail (Orange layout) shows refunds.",
+		"legacySource": "rcvreceipt.Refund (double) and table rcvrefundaddresses (ReceiptID, Addr1–Addr4). Written by CDALReceipt.SaveReceipt/UpdateReceipt from the Receiving screen (ctlReceiving btnRefund_Click: Refund = total tendered − receipt total, then CCSRefundAddress dialog). Refund report SP GetLedgerRefundReport (body not in repo) returns RefundName/refundAddress/Refund/paymenttype.",
+		"nxtToday": "RcvReceipt.Refund is `[NotMapped] => 0m` (Data/CCSServerharmett/Receipt.cs). ChangeDue is always payments − total: CompleteCashieringDocumentsUseCase (~l.426), CompleteNoCashieringDocumentUseCase (~l.306) and UpdateReceiptLedgerUseCase.RecalculateReceiptFinancials (comment: 'A positive Change Due is returned in Cash'); change can alternatively be credited to escrow (ChangeDueEscrowAccountCredit on the printed receipt). RcvReceiptPaymentItems.ReversedAmount/IsReturned are only ever written as 0/false at creation — they are not a refund record. RcvAddresses has no address type, so there is nowhere to put a refund address.",
+		"howToImplement": [
+			"Schema: replace the NotMapped property with a mapped `decimal Refund` (decimal(18,4), default 0) and `string? RefundName` on RcvReceipts; add table RcvRefundAddresses (Id, RcvReceiptId unique FK, Addr1–Addr4, CreatedAt) rather than overloading RcvAddresses (ledger address sync and LandRecord address references would otherwise be affected). One EF migration.",
+			"Write path: add `bool RefundOverpayment` + `RefundAddressDto? RefundAddress` to SaveReceiptCashieringDto and UpdateReceiptInLedgerDto. In CompleteCashieringDocumentsUseCase and UpdateReceiptLedgerUseCase.RecalculateReceiptFinancials: when overpaid and RefundOverpayment, set Refund = payments − total and ChangeDue = 0 (legacy rule), else Refund = 0. Once mapped, LedgerReceiptAuditService audits Refund changes automatically.",
+			"Legacy migration: rcvreceipt.Refund → RcvReceipts.Refund; rcvrefundaddresses Addr1–4 → RcvRefundAddresses by ReceiptID; RefundName from whatever GetLedgerRefundReport uses (probably Addr1 of the refund address or rcvreceipt.From — confirm).",
+			"Report queries: Refund Report = RcvReceipts WHERE Refund > 0 AND ReceiptDate in range LEFT JOIN RcvRefundAddresses, payment type from the RcvReceiptPayments discriminator; Daily Receipts cash = RcvReceiptTotal − SUM(CheckPayment.Amount) + Refund.",
+			"Shortcut: for NXT-era receipts Refund is always 0 (NXT cannot refund), so the daily station/personnel reports can ship now with Refund = 0; only migrated legacy receipts with refunds would be off by the refund amount."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Does NXT need mailed refunds at all, or is 'cash change or escrow credit' the new policy? If the latter, only the migration column is needed for history.",
+			"Exact source of RefundName and payment type in GetLedgerRefundReport — need the SP body from a legacy DB.",
+			"Legacy card refunds through the processor (CCSCreditCardRefund) — out of scope until NXT has card processing (see card-processor)."
+		]
+	},
+	{
+		"id": "vital-fees",
+		"title": "Vital records / marriage fee distributions on receipt items",
+		"summary": "Legacy stored how each vital-record and marriage-license fee was split among state and county funds; NXT receipt items have no columns for those splits.",
+		"whatItIs": "When the cashier sold a vital-record service (certified birth/death copies, recordings) or a marriage license, legacy saved a subtype row next to the receipt item with the fee broken into funds. VitalRecordsReceipts is the portion of a vital-records fee owed to the state Vital Records office (configured per receiving code as VitalRecordsAmount / VitalRecordsAmountAdditionalPage in rcvfeefactorsvitalrecordsnc); the rest is split into PensionFund, AutomationFund and CountyReceipts. NC marriage licenses add NCCTF (NC Children's Trust Fund) and DVCF (Domestic Violence Center Fund) surcharges; KY marriages carry ClerkFee/SpouseAbuseFee/LegalProcessFee/ArchiveFee and WV marriages LicenseFee/DocPresFee/CourthouseImprovementFee/FamilyProtectionAct/LegalServicesFund/MarriageEducFund.",
+		"whyReportsNeedIt": "Ledger Summary (and Rollup) prints one fee column per fund for vital and marriage items; Quick Summary (and Rollup) prints 'Vital Records' = sum(VitalRecordsReceipts) and NC marriage NCCTF/DVCF totals so the clerk knows what to remit to each agency.",
+		"legacySource": "RcvVitalRecordsReceiptItem(ReceiptItemID, Kind, PageCount, Fee, SpecialFee, PensionFund, AutomationFund, CountyReceipts, VitalRecordsReceipts, LineTotal) written by ctlRcvVitalRecords/CDALVitalRecords; rcvmarrncreceiptitem(ReceiptItemID, Kind, Fee, NCCTF, DVCF, PensionFund, AutomationFund, CountyReceipts, LineTotal) written by ctlRcvMarrNC/CDALMarrNC with factors in rcvfeefactorsmarrnc; rcvmarrkyreceiptitem and rcvmarrwvreceiptitem for KY/WV. All join to RcvReceiptItem by ReceiptItemID. Summary queries: CDalLedger.vb populateTempLedgerSummaryTable calls (~lines 584 and 603, quick summary ~775).",
+		"nxtToday": "RcvReceiptItems (Data/CCSServerharmett/ReceiptItem.cs) has PensionFund, AutomationFund, CountyReceipts, SpecialFee, LineTotal but no VitalRecordsReceipts, NCCTF, DVCF or KY/WV marriage columns. NXT cashiering only has land-record and no-recording (no-book) pricing (Services/CCSServerharmett/CalculatePricingFeeNoBookService.cs, RcvFeeFactorsNoBooks with Pension/Automation factors only), so a vital or marriage sale today is a no-book item and any state portion is folded into CountyReceipts. MarriageLicenses (VitalRecords/MarriageLicense.cs) is not linked to any receipt item. The vital fee-factor and marriage fee-factor tables were not migrated.",
+		"howToImplement": [
+			"Schema: add nullable decimal columns to RcvReceiptItems — VitalRecordsReceipts, NcChildrensTrustFund (NCCTF), DomesticViolenceCenterFund (DVCF) — plus an ItemCategory (e.g. 'LR','NB','VR','MARR') so reports can tell vital/marriage items apart; EF migration on CCSServerharnettDbContext. (Only add KY/WV marriage columns if an NXT county needs them — see state-fees.)",
+			"Fee factors: add VitalRecordsAmount and VitalRecordsAmountAdditionalPage (and NCCTF/DVCF amounts for the marriage code) to RcvFeeFactorsNoBooks or a new RcvFeeFactorsVitalRecords table, migrated from rcvfeefactorsvitalrecordsnc / rcvfeefactorsmarrnc by RecvCode.",
+			"Write path: extend CalculatePricingFeeNoBookService (or a new vital/marriage pricing service) to compute the legacy split exactly as ctlRcvVitalRecords.vb does (state amount per page, then pension/automation factors applied to fee minus state amount, CountyReceipts = remainder) and persist it in SaveReceiptProcessorService; keep the legacy outbox mapper in sync.",
+			"Migration: for historical items, copy the fund columns from RcvVitalRecordsReceiptItem and rcvmarrncreceiptitem into the matching RcvReceiptItems row (match on legacy ReceiptItemID → the NXT item created for it, via RcvReceipts.CcsId + Sequence or DocNo) and set ItemCategory.",
+			"Report query: Ledger/Quick Summary sum the new columns grouped by item date and DocTypes.Code, with ItemCategory selecting the vital/marriage sections."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"How does the NXT county (NC) sell certified vital copies and marriage licenses today — which no-book receiving codes, and does the clerk remit the state portion from CountyReceipts manually?",
+			"How are migrated legacy receipt items matched to NXT RcvReceiptItems (is the legacy ReceiptItemID kept anywhere)?",
+			"Should MarriageLicenses get a RcvReceiptItemId FK so the license and its payment are linked?"
+		]
+	},
+	{
+		"id": "state-fees",
+		"title": "State-specific fee components (WV, KY, OH, TN)",
+		"summary": "Legacy kept a different land-record fee breakdown per state; NXT receipt items only carry the NC/SC fee columns.",
+		"whatItIs": "Each state splits a recording fee into its own statutory funds, so legacy has one land-record item subtype table per state. WV: Fee, SpecialFee, XferStamps, XferStampsState (+ClerkFund/ElectionFund), PreservationStamp, AffordableHousingFee, PublicationFee, FarmlandProtectionFund, OutdoorHeritageConservationFund, BankingFund, CountyReappraisalFund, CourthouseFacilitiesFund, County911CenterFund, ClerkAccount. KY: ClerkFee, Postage, StateFee, ArchiveFee, HousingFund, XFerStamps. OH: RecordingFee, ComputerFund, OHTF (housing trust fund), MarginalNotationFeeBase/OHTF, NonStandardFeeBase/OHTF. TN: RecordingFee, MortgageTax, XFerStamps, DataProcessFee, RegisterFee, EFSFee. NC and SC use the generic RcvLandRecordsReceiptItem columns, which NXT already has.",
+		"whyReportsNeedIt": "Ledger Summary/Rollup picks the state's table and prints one column per fund (CDalLedger.vb ~line 550, Select Case m_CountyInfo.State); the Pike KY Grantee report prints ClerkFee, Postage, StateFee, HousingFund and ArchiveFee per instrument.",
+		"legacySource": "RcvLandRecordsWVReceiptItem, RcvLandRecordsKYReceiptItem, RcvLandRecordsOHReceiptItem, RcvLandRecordsTNReceiptItem (joined to RcvReceiptItem by ReceiptItemID), written by the state cashiering widgets with factors in rcvfeefactorslandrecords{wv,ky,oh,tn}.",
+		"nxtToday": "RcvReceiptItems has only the NC/SC set (SpecialFee, FloodplainMappingFee, XferStamps, LandTransferFee, DcrFee, PensionFund, AutomationFund, StateGeneralFund, CountyReceipts, StateTreasurerAmount, ...) and RcvFees mirrors only rcvfeefactorslandrecords; Services/RcvFeeCalculator.cs implements only that formula. No WV/KY/OH/TN tables or pricing exist.",
+		"howToImplement": [
+			"First confirm with the business whether any NXT county is in WV, KY, OH or TN; if not, mark these report variants as out of scope (NC/SC Ledger Summary is already portable).",
+			"If needed, prefer a child table over dozens of nullable columns: RcvReceiptItemFeeComponents(Id, RcvReceiptItemId FK, Code, Amount) with codes like 'WV_PRESERVATION_STAMP','KY_HOUSING_FUND'; EF migration plus a per-state fee-factor table.",
+			"Write path: implement the state pricing formula in a state-specific calculator next to RcvFeeCalculator and persist one component row per fund when the receipt is saved.",
+			"Migration: unpivot each legacy state table into component rows keyed by the migrated RcvReceiptItems id.",
+			"Report query: pivot components by Code for the state's column list (SUM(CASE WHEN Code=... THEN Amount END)), grouped like the legacy summary."
+		],
+		"effort": "L",
+		"openQuestions": [
+			"Which states will NXT serve? Pike KY (Grantee report) and WV counties are the only consumers found.",
+			"Is a generic component table acceptable to the NXT team, or do they prefer typed columns per state?"
+		]
+	},
+	{
+		"id": "hunt-fish-licenses",
+		"title": "Hunting & fishing license sales",
+		"summary": "WV/KY clerks sold state hunting/fishing licenses and stamps as an agent; legacy stored each license and stamp line, NXT has nothing equivalent.",
+		"whatItIs": "In West Virginia (and Kentucky) the county clerk acts as a license agent for the state Division of Natural Resources. A hunt/fish receipt item holds the licenses and stamps bought (code, name, price, residency, year, application type) plus the agent fee the county keeps. The menu entry is only enabled with the WVHuntFish feature.",
+		"whyReportsNeedIt": "The Hunting And Fishing report groups license and stamp lines by code to show quantities and amounts owed to the state versus agent fees, excluding void items and stamps with ApplicationType = 2.",
+		"legacySource": "Rcvhfreceiptitem (LicenseTotal, StampTotal, AgentFee, Residency, RYear, IsNewLicense, IsFirstApplication) / Rcvhfkyreceiptitem (LicenseTotal, StampTotal, AgencyAmount, StateAmount); detail rcvhfreceiptitemlicense(LicenseCode, LicenseName, Price, Rdate, ReceiptItemID, Residency, RYear) and rcvhfreceiptitemstamp(ApplicationType, LicenseCode, Code, StampName, Price, ...); definitions rcvhflicensedefinition, rcvhfstampdefinition, rcvhfAgentFees. Written by the HF widget via CDALHuntFish.vb.",
+		"nxtToday": "None: no license/stamp entities, definitions or pricing in NXT; the mapping sheet doesn't list these tables.",
+		"howToImplement": [
+			"Confirm an NXT county actually sells hunt/fish licenses; NC Register of Deeds offices don't, so this is likely out of scope — mark the report 'not applicable' unless a WV/KY county onboards.",
+			"If needed: entities HuntFishLicenseDefinitions, HuntFishStampDefinitions, RcvReceiptItemLicenses(RcvReceiptItemId, LicenseCode, LicenseName, Price, Residency, Year) and RcvReceiptItemStamps(..., StampCode, ApplicationType), EF migration.",
+			"Write path: a new cashiering item type in NXT (API + frontend) that writes these rows when the receipt is saved.",
+			"Migrate legacy rcvhfreceiptitemlicense/stamp rows keyed by the migrated receipt item; then the report is a GROUP BY code over non-voided items."
+		],
+		"effort": "L",
+		"openQuestions": [
+			"Is any current or planned NXT county a hunting/fishing license agent?"
+		]
+	},
+	{
+		"id": "doctype-recvcode",
+		"title": "DocTypes receiving code (RecvCode)",
+		"summary": "Legacy joined receipt items to doc types through a separate receiving code (DocTypes.RecvCode); NXT dropped the column and already treats the receiving code and DocTypes.Code as the same value, so the report can likely join on Code with no schema change.",
+		"whatItIs": "A receiving code is the short code a cashier types for an item (e.g. 'DE'); it drives the fee schedule. Legacy DocTypes carried both Code (the document kind) and RecvCode (the receiving code), and receipt items stored the receiving code.",
+		"whyReportsNeedIt": "Ledger Quick Summary (and rollup) join rcvreceiptitem.ReceivingCode = DocTypes.RecvCode to get the doc type code/name per line before counting and totaling per book/day.",
+		"legacySource": "DocTypes.RecvCode maintained in the Doc Types admin screen (CDALDocTypes insert/update); fee tables (rcvfeefactorslandrecords etc.) keyed by RecvCode; rcvreceiptitem.ReceivingCode written at receiving.",
+		"nxtToday": "DocType (Data/CCSServerharmett/Doctype.cs) has Code but no RecvCode. RcvFees/RcvFeeFactorsNoBooks keep RecvCode, and CalculateRecordingPricingUseCase matches DocTypes.Code to the incoming RecvCode (case-insensitive) — i.e. NXT assumes Code == RecvCode. NXT receipt items store the same value in both RcvReceiptItems.ReceivingCode and DocType (ProcessDocumentBook/NoBook, UpdateReceiptLedgerUseCase set ReceivingCode = Kind).",
+		"howToImplement": [
+			"Verify in the legacy DB: `SELECT Code, RecvCode FROM DocTypes WHERE RecvCode <> Code`. If empty, no NXT change: the report joins `RcvReceiptItems.ReceivingCode = DocTypes.Code` (add BookTypeId to the join if Code repeats across book types).",
+			"If some rows differ: add `string? RecvCode` (varchar(10), indexed) to DocType via EF migration, migrate DocTypes.RecvCode, expose it in the DocTypes admin DTO, and fix CalculateRecordingPricingUseCase to match on RecvCode; also confirm which value the migration put in RcvReceiptItems.ReceivingCode for legacy items.",
+			"Report query then: `JOIN DocTypes d ON d.Code = ri.ReceivingCode` (or `d.RecvCode`), grouping by DATE(r.ReceiptDate), d.Code, d.InstrType."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Do any counties have DocTypes.RecvCode different from Code? (Pricing in NXT would already be broken for them.)"
+		]
+	},
+	{
+		"id": "nc-marriage-items",
+		"title": "NC marriage license receipt items",
+		"summary": "The NC Automation Fund report must count and total marriage-license sales per day, but NXT receipt items can't be identified as marriage licenses.",
+		"whatItIs": "NC Register of Deeds offices sell marriage licenses at the cashier. In legacy the 'Marriage NC' widget saved a rcvmarrncreceiptitem row per license (Fee, NCCTF, DVCF, PensionFund, AutomationFund, CountyReceipts, LineTotal); older counties instead rang them up as no-book items with a configurable marriage-license Kind (the report's ML code parameter). The NC Automation Fund is a statutory percentage of fees collected, and marriage licenses (plus transfer tax, floodplain fee and escrow credits) are deducted from gross deposits before the percentage is applied.",
+		"whyReportsNeedIt": "ncautomation-fund computes per receipt date: marriage license count (no-book items with Kind = ML code, or rcvmarrncreceiptitem rows) times the per-license deduction, and the sum of their LineTotal, then subtracts them from gross deposits.",
+		"legacySource": "rcvmarrncreceiptitem joined RcvReceiptItem (IsVoid=0) and RcvReceipt by ReceiptDate; fallback RcvNoBookReceiptItem.Kind = <ML code>. Query: CDalLedger.GetNCAutomationFundData (~line 2008). Note the legacy bug: the marriage-item count is assigned to LessEscrowCredit and later overwritten by the escrow query.",
+		"nxtToday": "Marriage sales in NXT are ordinary no-book RcvReceiptItems (Book/Page NULL) with a ReceivingCode/DocType; there is no marriage subtype, no NCCTF/DVCF and no link to MarriageLicenses (VitalRecords/MarriageLicense.cs). XferStamps, FloodplainMappingFee and escrow-credit items (RcvReceiptItem.EscrowCreditAccountTransaction) are available.",
+		"howToImplement": [
+			"Short path (no schema change): let the report take the marriage-license receiving code(s) as a parameter, as legacy did, and count/sum RcvReceiptItems WHERE Book IS NULL AND Page IS NULL AND ReceivingCode IN (...), grouped by DATE(RcvReceipts.ReceiptDate). Store the code in county config so users don't type it.",
+			"Full path: add ItemCategory and the NCCTF/DVCF columns from the vital-fees gap so marriage items are explicit and their surcharges are reported.",
+			"Migration: legacy rcvmarrncreceiptitem rows must map to NXT items whose ReceivingCode equals the legacy Kind; verify the migration kept that code, otherwise backfill it from rcvmarrncreceiptitem.Kind.",
+			"Fix the legacy LessEscrowCredit overwrite rather than reproducing it, and confirm the new numbers against a legacy run."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Which receiving code(s) does the NC county use for marriage licenses in NXT?",
+			"Did legacy→NXT migration keep marriage items (rcvmarrncreceiptitem is not in the mapping sheet)?"
+		]
+	},
+	{
+		"id": "party-annotations",
+		"title": "Party name annotations (IDX_4–IDX_9)",
+		"summary": "Legacy stored a status suffix for each part of a party name in IDX_4–IDX_9; NXT keeps one Status per party, and the historical values may not have been carried over.",
+		"whatItIs": "A legacy index row holds a grantor and a grantee, each as surname/firm plus up to two given names, and each piece can carry a party status (e.g. ET AL, TR, EXR, AKA, ETUX, from the IndexPartyStatus table). The statuses live in generic columns: IDX_4 = grantor surname/firm status, IDX_6 = grantor given-1 status, IDX_7 = grantor given-2 status, IDX_5 = grantee surname/firm status, IDX_8 = grantee given-1 status, IDX_9 = grantee given-2 status. Reports print them after the name as 'SMITH JOHN \\ ET AL'. Used by all states.",
+		"whyReportsNeedIt": "Deed of Conveyance, Transfer and Land Instrument Details print each party name with its status; Deed of Conveyance also uses name+status as the key to de-duplicate parties (CDalLedger.vb ~1118).",
+		"legacySource": "Index1 (verified) and IndexUnverified (unverified) columns IDX_4..IDX_9 plus IsOrFirstParty/IsEEFirstParty, written by the indexing screens (CDALLandRecords*.vb inserts, CAIALRUI.vb for imports).",
+		"nxtToday": "LandRecordParties (Data/CCSServerharmett/IndexUnverifiedParty.cs) has Name, Given, Type ('OR'/'EE'), Status, Seq, IsActive; LandRecordPartyPairs gives display order. One party = one name with one Status, so the per-piece statuses collapse to Status. NXT explicitly dropped IDX_4..IDX_9 and IsOrFirstParty/IsEEFirstParty from LandRecords (Migrations/CCSServerharmett/20260302131802_RemoveFieldsIndexUnverified.cs), and the legacy outbox mapper no longer writes them.",
+		"howToImplement": [
+			"Treat LandRecordParties.Status as the NXT equivalent: render 'Name Given \\ Status' per party and order by LandRecordPartyPairs.DisplayOrder (first pair replaces IsOrFirstParty/IsEEFirstParty). No schema change needed for new documents.",
+			"Verify the historical migration: sample legacy Index1 rows with non-empty IDX_4..IDX_9 and check that the corresponding LandRecordParties carry the status (given-2 names should have become separate parties with IDX_7/IDX_9 as their Status).",
+			"If statuses were lost, backfill LandRecordParties.Status from legacy Index1/IndexUnverified by DocNo + Type + Name/Given match (one-off script, legacy DB read through CCSServerharmettLegacyDbContext).",
+			"Then port the three reports' SQL to LandRecords + LandRecordParties (+ LandRecordAdditionalIndexData for Amount/parcel/consideration) and RcvReceiptItems.Valuation."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"How did the legacy→NXT land record migration map GrantorGiven2/GranteeGiven2 and IDX_4..IDX_9 into LandRecordParties? The migration tool is not in nxt_api.",
+			"Is the de-duplication key of Deed of Conveyance still wanted when NXT already stores distinct parties?"
+		]
+	},
+	{
+		"id": "scan-log",
+		"title": "Scanning log",
+		"summary": "Legacy logged each document scan (when, by whom, scanned vs recorded page count, errors, QC); NXT has no scan history table of its own.",
+		"whatItIs": "Every time a recorded document was scanned or rescanned, legacy inserted a ScanLog row with the page count the scanner produced, the page count the cashier recorded, any scan error text and later QC status. Comparing them catches missing or extra pages before images are published.",
+		"whyReportsNeedIt": "Scanning Reconciliation lists recorded items for a period and, using the latest ScanLog row per DocNo/Book/Page, flags not-scanned documents, page-count mismatches, scan errors and indexing status.",
+		"legacySource": "scanlog(ID, DocNo, BookName, Kind, Book, Page, ScanDate, ScanTime (strings), RecordedPageCount, ScannedPageCount, Errors, ScannedBy, QCStatus, QCStatusReason, QCedBy, QCDate, QCTime, SignaturePage, DescriptionPage, SalesListingPage, Extra1-3), written by the legacy scanning screens.",
+		"nxtToday": "No NXT entity. RcvReceiptItems.Imagesavailable and PageCount, LandRecords status/NumberPages exist. NXT only writes legacy scanlog through the outbox (Repositories/CCSServerharmettLegacy/ScanLogLegacyRepository.cs), and that row is synthetic: ScannedPageCount = RecordedPageCount = item PageCount at cashiering time, Errors empty — it carries no real scan information.",
+		"howToImplement": [
+			"Schema: add DocumentScans(Id, RcvReceiptItemId?, LandRecordId?, DocNo, ScannedAt, ScannedByUserId, RecordedPageCount, ScannedPageCount, Errors, QcStatus, QcReason, QcByUserId, QcAt, Source) with an EF migration.",
+			"Write path: insert a row wherever NXT ingests pages for a document (scanner/TWAIN upload and eRecording image processing — the services that set Imagesavailable/NumberPages) with the real scanned page count and any error; write QC fields from the review step.",
+			"Migration: copy legacy scanlog rows (convert ScanDate+ScanTime strings to UTC), resolving DocNo/Book/Page to NXT items; skip rows generated by the NXT outbox (identical counts, empty errors, created after go-live).",
+			"Report: left join recorded RcvReceiptItems (non-no-book) to the latest DocumentScans row per item and flag NULL / count mismatch / errors."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Which NXT component knows the actual scanned page count (nxt_twain client, WorkstationApi upload endpoint)?",
+			"Is QC of scans a workflow NXT keeps?"
+		]
+	},
+	{
+		"id": "backup-log",
+		"title": "Data backup log",
+		"summary": "Legacy logged every local export/backup the clerk ran from the Workstation; NXT has no such export feature, so there is nothing to log.",
+		"whatItIs": "The legacy Export screen let staff write index text files (Real Estate/UCC/vital index data), full DB backups and image backups to a local path or media, and recorded each run in DataBackupLog with type, description, user and output location. The 'Data Backup Report' just prints that history for a date range.",
+		"whyReportsNeedIt": "data-export prints DataBackupLog rows (LogDate, Type, Description, UserName, OutputLocation) for the selected dates as evidence of backups.",
+		"legacySource": "DataBackupLog(id, LogDate, Type, Description, UserName, OutputLocation) inserted by CDataBackupLog.AddRecord from frmExport.vb / frmTxtIndex.vb (types 'Real Estate Index Data', 'UCC Index Data', '<Vital> Index Data', 'Full DB Backup', 'Image Backup').",
+		"nxtToday": "No export/backup feature or log in NXT; backups of the hosted NXT DB and image storage are infrastructure concerns, not app features.",
+		"howToImplement": [
+			"Recommended: drop the report for NXT counties — confirm with the business that backups are handled by hosting and no county needs a printed backup log.",
+			"If county index exports are rebuilt in NXT, add DataExportLogs(Id, CreatedAt, Type, Description, UserId, OutputLocation) with an EF migration and insert a row from that export endpoint.",
+			"Optionally migrate legacy DataBackupLog rows for history, then the report is a simple date-range SELECT."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Does any county (or auditor) still require a printed backup/export log?"
+		]
+	},
+	{
+		"id": "indexing-history",
+		"title": "Indexing work history (indexer/rekeyer/reviewer)",
+		"summary": "Legacy logged who indexed, rekeyed and reviewed each document (IndexingWork) and every field change (IndexAudit); NXT records similar facts in its own audit tables, but nobody has mapped them yet.",
+		"whatItIs": "Land-record indexing is done twice (index, then rekey by a second person) and then reviewed. Legacy wrote an IndexingWork row per pass (UserID, DocNo, StartTime, Duration, WorkType 10=index, 20=rekey, 30=review, 1=cashiering) and IndexAudit rows per changed field (tableName, setkey, changetype, documentid, fielddescriptor, originalvalue, newvalue, changername, changetime). Managers use it for productivity and accuracy audits.",
+		"whyReportsNeedIt": "Index Audit Report lists per date/document the indexer, rekeyer and reviewer and the field changes; Index-Rekey Difference and User Workflow (procedure reports) compare index vs rekey values and summarize work per user.",
+		"legacySource": "IndexingWork joined Users (CDALWorkflow.GetWorkAuditReportRS), IndexAudit, rekey tables (IndexRekey/IndexRekeyRecon*, modelled in Data/CCSServerharmettLegacy), plus VitalRecordsWork for vitals; written by the indexing/rekey/review screens.",
+		"nxtToday": "LandRecordAudits (Data/CCSServerharmett/IndexUnverifiedAudit.cs: UserId, OldStatus→NewStatus with statuses Indexed=1, ReKeyed=2, Reviewed=3, Reconciled=4, Verified=5, ProcessStartedAt/ProcessFinishedAt, plus snapshot child tables for parties, refs, descriptions, additional data); EditionTracksTime (EditionTime.cs: UserId, LandRecordId, LandRecordStatus, Started/Finished, CreatedAt); LandRecordParties track IsCreatedInIndexAndRekey/IsReconciled; LandRecords.HadReconciliationDifferences. NXT writes legacy IndexingWork only for cashiering (WorkType 1) via the outbox.",
+		"howToImplement": [
+			"No new table needed for new work: derive indexer/rekeyer/reviewer as the UserId of the LandRecordAudits row whose NewStatus = Indexed / ReKeyed / Reviewed (latest per LandRecordId), join Users for names, and duration from ProcessFinishedAt − ProcessStartedAt or EditionTracksTime pairs.",
+			"Field-level changes: diff consecutive audit snapshots (LandRecordAuditParties/Descriptions/Refs/AdditionalIndexData) per document in the report query, or add a LandRecordFieldChanges table written in the index save use case if diffing is too slow.",
+			"Confirm with the NXT team that every index/rekey/review save creates exactly one audit row with the correct UserId and status transition; fix the use case if not.",
+			"Migration: import legacy IndexingWork (types 10/20/30) and IndexAudit as synthetic LandRecordAudits / field-change rows for documents recorded before go-live, or leave pre-go-live history in the legacy DB and state the cut-off on the report.",
+			"Index-Rekey Difference and User Workflow still need their procedure bodies (legacy-procedures) to know the exact output."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Are LandRecordAudits created for every index, rekey and review pass, including reviewer-only passes with no changes?",
+			"Is pre-go-live indexing productivity history needed in NXT, or is the legacy DB kept for that?"
+		]
+	},
+	{
+		"id": "report-catalog",
+		"title": "Legacy report catalog (which procedure each report runs)",
+		"summary": "The mapping from report id to procedure name, title, layout and columns is stored in the legacy DB and loaded at startup by the procedure GetCCSReports.",
+		"whatItIs": "At login modStart.LoadReports() calls the stored procedure GetCCSReports, which returns two result sets that construct CCSControls.CCSReports.ReportRepository(reportMetaData, columnData). Each report row (class ReportMetaData) has ID, EnumID (matches the RPT_* constant in modGlobalObjects.vb), ReportName, SPName, PrintLayout (PORTRAIT/landscape), ReportEmbeddedResource, ReportDataSource and CodeMethod; the second result set holds per-column display specs (labels, column order, width %, text alignment) used to generate the printed table. Setting CCSActiveReportID picks the row whose EnumID matches.",
+		"whyReportsNeedIt": "Every report this gap blocks — and in fact every procedure report except MUNIS and IsCashDrawerByUsername — only know their procedure through CCSCurrentReport.SPName, so without the catalog the procedure to port is unknown. The column specs define the expected output layout.",
+		"legacySource": "Procedure GetCCSReports in the legacy server DB. The underlying table name(s) are not in any source file (CCSControls.dll is a binary; property names were read from it by reflection); run `SHOW CREATE PROCEDURE GetCCSReports;` to learn them. Rows are maintained by CCS support, not by a Workstation screen.",
+		"nxtToday": "No catalog in NXT and not needed as a runtime table: the reports project defines its own catalog in code (w:\\projects\\test-reports\\back/src/reports). The legacy DB is reachable through the NXT legacy connection (CCSServerharmettLegacyDbContext) if credentials are available.",
+		"howToImplement": [
+			"On each county legacy DB run `CALL GetCCSReports();` and save both result sets as CSV (report metadata and column specs); also run `SHOW CREATE PROCEDURE GetCCSReports;` to capture the source table names.",
+			"Build a lookup EnumID → RPT_* constant (modGlobalObjects.vb) → report id, and write the real SPName into each report's `procedures` list in data/unavailable.json (replacing the names guessed from the VB code) and into the header of its query.sql.",
+			"Export those procedure bodies (legacy-procedures gap) and copy the column specs (label, order, width, alignment, PrintLayout) into the COLUMNS of each report's pdf.ts.",
+			"No NXT schema change: keep the catalog as static config in the reports project."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Does every county have the same catalog rows, or were SPName/columns customized per county?",
+			"What do ReportDataSource and CodeMethod contain for the RDLC-based reports (DetailLedger, FeeDistributionReport, LedgerSummary, LandInstrumentDetail)?"
+		]
+	},
+	{
+		"id": "legacy-procedures",
+		"title": "Legacy report stored procedures",
+		"summary": "Most configurable legacy reports get their rows from MySQL stored procedures that live only in each county's legacy database, not in any source repository.",
+		"whatItIs": "For most configurable reports the legacy Workstation contains no SQL at all: the screen (ctlLedgerReports.vb) sets the report id, builds a parameter dictionary (usually FromDate/ToDate as 'yyyy/mm/dd' strings, sometimes inType, FromID/ToID or a user name) and calls GetDataSetFromStoredProcedure(CCSCurrentReport.SPName, params). The returned table is printed by a generic engine (CCSControls ReportRepository.ExecuteReport(dt, True)), which builds the layout on the fly from column labels/widths stored in the report catalog. So the business logic of these reports is entirely inside the procedure bodies.",
+		"whyReportsNeedIt": "Without the procedure body nobody knows which tables, filters, groupings and computed columns the report produces, so it cannot be rewritten against NXT. Each body also reveals whether the report needs data NXT doesn't have.",
+		"legacySource": "Procedure bodies exist only in the legacy county MySQL schema (information_schema.ROUTINES). A full search of W:\\repositories (nxt_api, LegacyWorkstation incl. SourceCode_20240306 and 'Updated Source Code', nxt_services, docs, W:\\repositories\\Databases) found no CREATE PROCEDURE for any report procedure. Names hard-coded in ctlLedgerReports.vb (Get_OHPayInReport, Get_LRTNReport, GetAttorneyStampReport, ...) are mostly unused locals: the name actually executed is the catalog SPName for that report id (see report-catalog). Only Get_OrangeMUNISReport and IsCashDrawerByUsername are called directly by name. Procedures and SPName can differ per county (Brown OH, Franklin TN, Nelson KY, Orange NC are county-only reports).",
+		"nxtToday": "Nothing: NXT has no copies of these procedures and should not get them. NXT does have a second EF context for the legacy DB (Data/CCSServerharmettLegacy/CCSServerharmettLegacyDbContext.cs, connection from env SERVER_LEGACY_CONNECTION_STRING in Program.cs), used by the outbox translation use cases (UseCases/Translations/ProcessEvent/ProcessEventCashieringLegacyUseCase.cs) to write receipts, items, ScanLog and IndexingWork back into the legacy DB. A developer with that connection's credentials can read the routines; no credentials were opened for this research.",
+		"howToImplement": [
+			"First action, one session on a county legacy DB with a read-only user (SHOW_ROUTINE, or SELECT on mysql.proc; otherwise ROUTINE_DEFINITION comes back NULL): run `CALL GetCCSReports();` and save both result sets as CSV (see report-catalog), then export every routine body: `mysqldump --routines --no-data --no-create-info --skip-triggers --single-transaction -h <host> -u <user> -p <legacy_schema> > routines-<county>.sql`, or per procedure `SHOW CREATE PROCEDURE <name>;`, or list with `SELECT ROUTINE_NAME, LAST_ALTERED, ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='<legacy_schema>' AND ROUTINE_TYPE='PROCEDURE' ORDER BY ROUTINE_NAME;`. Commit the dump and the two CSVs (no data rows) to the repository, one folder per county (e.g. docs/legacy-db/<county>/), so the next developer doesn't need DB access.",
+			"Resolve which procedure each report runs from the catalog (report-catalog gap: `CALL GetCCSReports();` → EnumID ↔ SPName), and record its parameters from the matching Case block in ctlLedgerReports.vb.",
+			"Triage each body: extract every table/column in FROM/JOIN/WHERE and compare with the Legacy→NXT mapping sheet. Tables in the 'migrated' list → portable; tables/columns not migrated (e.g. ri.IsVoid, ScanLog, IndexingWork, rcvvitalrecordsreceiptitem, state Rcv*ReceiptItem tables, erecording/card tables) → the report is also blocked by that data gap; record it in the report's needs.",
+			"Port, don't copy: every report already has a draft folder (back/src/reports/<report-id>/, see its README). Paste the procedure body in the header of its query.sql and replace the placeholder SELECT with a parameterized query against NXT tables (RcvReceipts, RcvReceiptItems, RcvReceiptPayments, LandRecords, ...). Do not create stored procedures in the NXT DB. Translate legacy string dates ('yyyy/mm/dd') to NXT datetime ranges and legacy per-subtype item tables to the flattened RcvReceiptItems (no-book ⇔ Book IS NULL AND Page IS NULL).",
+			"Reproduce the layout with the generic table renderer (shared/pdf/genericTable.ts): copy the catalog's column labels, widths, alignment and PrintLayout (second GetCCSReports result set) into the COLUMNS list of the report's pdf.ts; no ActiveReports designer exists for these reports. Validate by running the legacy procedure and the new query over the same date range on a county copy and diffing totals."
+		],
+		"effort": "L",
+		"openQuestions": [
+			"Which legacy DB host/schema per county should be the source of truth for the export, and who can grant a read-only user with SHOW_ROUTINE?",
+			"Do procedure bodies differ between counties for the same report (e.g. fee distribution)? Export from every county that has the report enabled before porting.",
+			"Are any of these reports no longer used by any NXT county (WV/KY/OH/TN-only)? Dropping them would avoid porting."
+		]
+	},
+	{
+		"id": "not-a-report",
+		"title": "Utility, not a report (decide if NXT needs it)",
+		"summary": "Three Ledger Reports menu entries are tools, not reports; none needs a report in the reports project.",
+		"whatItIs": "search-results-print printed whatever rows a search screen had loaded (only referenced in commented-out code; live search screens use their own print layouts such as ADRVRSearch). print-urq-check-cover prints a QR page encoding 'CCS Check Leader Page' that staff place in front of checks in a scan batch so the scanner software can split and count check images (RcvReceipt.ScannedCheckCount); it runs no query. workstationversions lists each workstation and the Workstation version installed, via a catalog procedure with no parameters.",
+		"whyReportsNeedIt": "They don't summarize ledger data; they only appear in the legacy Ledger Reports list.",
+		"legacySource": "ctlLedgerReports.vb Case RPT_PRINT_URQ_CHECK_COVER (QR via QRCodeLibrary, also modMenuManager.DoCheckLeaderPrint); RPT_SEARCH_RESULTS_PRINT commented out in ctlLedgerReports.vb/frmVitalSearch.vb; RPT_WORKSTATIONVERSIONS → GetDataSetFromStoredProcNoParams(SPName) over the legacy workstations table.",
+		"nxtToday": "Search screens exist in the NXT frontend (domains/search, vital-index-search, pro-search) without a generic 'print results' action. RcvReceipts.ScannedCheckCount exists, but no NXT code references the check-leader QR. Workstations (Data/CCSServerharmett/SystemDevice.cs) stores MachineName, StationDescription, VersionNumber, LoginTime, LogoutTime.",
+		"howToImplement": [
+			"search-results-print: drop it from the reports catalog; if users need it, add print/export-to-PDF on the NXT search grids (frontend task).",
+			"print-urq-check-cover: drop it from reports. If NXT check scanning still splits batches on the 'CCS Check Leader Page' QR, offer a static printable PDF of that QR in the scanning/cashiering UI; otherwise retire it.",
+			"workstationversions: rebuild as an admin screen or a simple report reading Workstations (MachineName, StationDescription, VersionNumber, LoginTime) — no legacy procedure needed; or drop it if the desktop client auto-updates.",
+			"Remove all three from the 'unavailable reports' count once the business agrees."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Does NXT's scanning (nxt_twain / NgwQrDetector) need check-leader separator pages?",
+			"Do support staff need a workstation version list now that NXT tracks VersionNumber per device?"
+		]
+	},
+	{
+		"id": "cash-drawers",
+		"title": "Cash drawer assignments",
+		"summary": "Legacy grouped receipts into named cash drawers using two small configuration tables (drawer→workstations or drawer→user); NXT has no such configuration, though it already stores each receipt's workstation and receiver.",
+		"whatItIs": "A 'cash drawer' is a physical till shared by one or more cashier workstations (or, in Orange County, owned by one user). The Cash Drawer ledger report totals receipts per drawer for balancing. Assignments are plain current configuration, not history — legacy applied today's mapping to past receipts too.",
+		"whyReportsNeedIt": "Daily Receipts – Cash Drawer groups each receipt into a drawer by its workstation id (parsed from the receipt number) or by its receiver name, then totals checks/cash/ACH/card/escrow per drawer.",
+		"legacySource": "CCSCashDrawerStationAssignment (CashDrawerName, WorkStationID, CashDrawerEnumValue=1 for active) and CCSCashDrawerUserAssignment (UserName, CashDrawerName); SP IsCashDrawerByUsername(inWSUserName) decides user-mode vs station-mode. Read in ctlLedgerReports (RPT_DAILY_CASHDRAWER_RECEIPTS) and CLedgerDailyReceiptsReport; no VB screen writes them (configured directly in the DB). Station id = Mid(ReceiptNumber, after '-').",
+		"nxtToday": "No cash drawer entities. Receipts carry what the report needs to group by: RcvReceipts.CcsId (the legacy station id; also the suffix of ReceiptNumber 'yyyyMMddHHmmss-{CcsId}' from Services/CCSServerharmett/GenerateReceiptNumberService.cs) and RcvReceipts.ReceiverName. SystemDevices maps CcsId to StationDescription/MachineName.",
+		"howToImplement": [
+			"Schema: add CashDrawers (Id, Name unique, AssignmentMode enum Station/User, IsActive), CashDrawerStations (CashDrawerId FK, CcsId int) and CashDrawerUsers (CashDrawerId FK, UserId FK Users) with one EF migration; seed nothing.",
+			"Write path: a small admin CRUD controller/use case (System settings area) to maintain drawers; nothing changes in cashiering because drawers are derived at report time.",
+			"Legacy migration: CCSCashDrawerStationAssignment rows with CashDrawerEnumValue=1 → CashDrawers(Name, Mode=Station) + CashDrawerStations(CcsId=WorkStationID); CCSCashDrawerUserAssignment → CashDrawers(Mode=User) + CashDrawerUsers(UserId via Users.Username=UserName).",
+			"Report query: station-mode drawers `JOIN CashDrawerStations s ON s.CcsId = r.CcsId`; user-mode `JOIN CashDrawerUsers u ... Users.Username = r.ReceiverName`; then reuse the Daily Receipts station query (also needs the refunds gap for the cash column)."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Which counties actually use cash drawers (rows in CCSCashDrawerStationAssignment/UserAssignment)? If only Orange (user mode), a single CashDrawerUsers table may be enough.",
+			"Body of IsCashDrawerByUsername — confirm it only checks CCSCashDrawerUserAssignment."
+		]
+	},
+	{
+		"id": "doc-return-info",
+		"title": "Document return tracking",
+		"summary": "NXT already stores return method, date, user and address on each land record (LandRecords.RcvReturnMethodId/ProcesseReturnDate/UserReturnResponsible/RcvAddressId); what's missing is the legacy history and the exact Document Flow query.",
+		"whatItIs": "After recording, the original paper document is returned to the submitter (mail, pick-up, label, etc.). With 'Document Return Tracking' enabled, legacy recorded for each recorded item how and when it was returned, by whom, and to which address.",
+		"whyReportsNeedIt": "The Document Flow report is a matrix counting documents by how they were received (counter/mail/eRecording) × how they were returned, by workflow stage, for a date range.",
+		"legacySource": "RcvDocReturnInfo (ReceiptItemID, From, Line1, Line2, Addr1–Addr4, ProcessedDate 'yyyy/mm/dd', ReturnMethod → rcvdocreturnmethods.ReturnMethodID, UserCode, UserName, FreeForm), one row per land-record receipt item. Written by CDALDocReturn.SaveDocReturnInfo from the Document Return screen (ctlDocReturnInfo) and the receiving land-record controls. Report via a catalog SP (not in repo) post-processed by CCSControls DataFlowReport.",
+		"nxtToday": "LandRecords (entity IndexUnverified, Data/CCSServerharmett/IndexUnverified.cs) has RcvReturnMethodId (→ RcvReturnMethods, legacy methods seeded), RcvAddressId (→ RcvAddresses), UserReturnResponsible, ProcesseReturnDate, AdditionalReason. Written at cashiering by ProcessDocumentBook (when a return method is chosen) and updated by ReturnMethodController PUT → ReturnMerhodUseCase.Update. Received method = RcvReceipts.RcvReceiptOriginationId; workflow stage = LandRecords.Status (Recorded…Verified). The RcvReturn entity is unused (no DbSet). Legacy RcvDocReturnInfo rows were not migrated.",
+		"howToImplement": [
+			"No schema change needed for NXT-era data. Optionally add an index on LandRecords (ProcesseReturnDate) for the report.",
+			"Legacy migration: for each RcvDocReturnInfo row, find the NXT RcvReceiptItem for ReceiptItemID → its LandRecordId; set RcvReturnMethodId by matching rcvdocreturnmethods name to RcvReturnMethods.Name, ProcesseReturnDate = parse(ProcessedDate 'yyyy/MM/dd'), UserReturnResponsible = UserCode (or UserName), AdditionalReason = FreeForm; insert From/Addr1–4 as an RcvAddresses row on the receipt and set RcvAddressId.",
+			"Report query: LandRecords lr JOIN RcvReceiptItems ri ON ri.LandRecordId=lr.Id JOIN RcvReceipts r LEFT JOIN RcvReceiptOriginations o LEFT JOIN RcvReturnMethods m, filtered on r.ReceiptDate (or ProcesseReturnDate) and grouped by o.Name × m.Name × lr.Status — confirm the axis definitions against the legacy SP before building.",
+			"Gate the report on whether return tracking is enabled for the county (legacy DocReturnTracking feature)."
+		],
+		"effort": "S",
+		"openQuestions": [
+			"Body of the Document Flow SP (catalog id 29) — which date drives the range and how 'stage' columns are defined.",
+			"Is there a DocReturnTracking flag in NXT county/system settings, or should the report always be available?"
+		]
+	},
+	{
+		"id": "receipt-audit-fields",
+		"title": "Field-level receipt audit (incl. witness)",
+		"summary": "NXT already records every Ledger edit field-by-field inside RcvReceiptAudits JSON columns, so the audit reports can be built now with JSON_TABLE; only the witness and the legacy history are missing.",
+		"whatItIs": "Every time a saved receipt was edited in the Ledger, legacy wrote one RcvAudit row per changed field (old value, new value, who, station, reason). Counties with 'Require Ledger Witness' also made a second user with supervise-receipt-change permission sign in to approve the edit, and that witness was stored on each row.",
+		"whyReportsNeedIt": "The three Receipt Audit reports list these field changes for a date range — plain, filtered by department/location, or with the witness column.",
+		"legacySource": "RcvAudit(changeDate, ReceiptNumber, ReceiptID, ReceiptItemId, stationID, username, Witness, tableChanged, fieldChanged, OriginalValue, NewValue, Reason). Diffs built by CCSAudit.FindRcvDifferences, saved by CDALReceipt.SaveRcvAuditEntries after frmEditReason collects the reason and (if System.RequireLedgerWitness) the witness login.",
+		"nxtToday": "RcvReceiptAudits (Data/CCSServerharmett/RcvReceiptAudit.cs) is written in the same transaction by UpdateReceiptLedgerUseCase via LedgerReceiptAuditService: one row per save with CreatedAt, UserId/UserName, Station, Device, Reason, before/after totals, and HeaderChangesJson/AddressChangesJson/ItemChangesJson/PaymentChangesJson. Each JSON is an array of field-level objects {RcvReceiptId, RcvReceiptItemId, Entity, EntityId, Field, Action, BeforeValue, AfterValue} — the same shape as legacy RcvAudit rows. No witness field and no RequireLedgerWitness setting in NXT; legacy RcvAudit was not migrated. RcvReceipts.DepartmentId/LocationId exist for the dept variant.",
+		"howToImplement": [
+			"Report (no NXT change needed for the basic + dept reports): flatten with MySQL 8 JSON_TABLE, e.g. `SELECT a.CreatedAt, r.ReceiptNumber, j.RcvReceiptItemId, a.Station, a.UserName, j.Entity, j.Field, j.BeforeValue, j.AfterValue, a.Reason FROM RcvReceiptAudits a JOIN RcvReceipts r ON r.Id=a.RcvReceiptId, JSON_TABLE(a.ItemChangesJson,'$[*]' COLUMNS(...)) j` and UNION the Header/Address/Payment columns; dept variant adds `WHERE r.DepartmentId=? AND r.LocationId=?`. Map NXT Entity/Field names to legacy labels in the report layer if users expect old names.",
+			"Witness: add `int? WitnessUserId` (FK Users) and `string? WitnessUserName` to RcvReceiptAudits (EF migration); add a RequireLedgerWitness flag to county/system settings (CCSSystem); add witness credentials (username + password/access code) to UpdateReceiptInLedgerDto and validate in LedgerReceiptAuditService.CreateAsync: must exist, differ from the editor, and hold the ledger-supervise permission (add one to Authorization/Permissions if missing).",
+			"Legacy migration: import RcvAudit into RcvReceiptAudits grouped by (ReceiptID, changeDate, username, Reason) → one row each with a new OperationId; build the JSON arrays from tableChanged→Entity, fieldChanged→Field, OriginalValue→BeforeValue, NewValue→AfterValue, ReceiptItemId→RcvReceiptItemId (remapped to NXT ids); username→UserId via Users.Username (fallback to a 'legacy import' user, since UserId is required); stationID→Station; Witness→WitnessUserName. Route rows by tableChanged into Header/Item/Payment/AddressChangesJson.",
+			"Witness report then reads WitnessUserName from the same flattened query."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Is the NXT DB MySQL 8.0+ (JSON_TABLE)? If not, flatten in the Worker in TypeScript instead.",
+			"Do any counties still require a ledger witness? If none, drop the witness work and the witness report variant.",
+			"Exact legacy column layout/labels come from the report SPs (catalog ids 30/53/54), not in the repo."
+		]
+	},
+	{
+		"id": "erecording-activity",
+		"title": "eRecording submission activity",
+		"summary": "The package data already lives in the eRecording database NXT connects to, and NXT's PackageAudits table is a near-equivalent of legacy eRecordingWorkflow; it needs two write-path fixes, a receipt→package link, and a history import.",
+		"whatItIs": "eRecording packages arrive from submitters into a separate eRecording database. Staff preview and then record (or reject) each package; legacy logged each preview/record action with user and start/end time, and linked the resulting receipt to the package.",
+		"whyReportsNeedIt": "The eRecording Activity report (and its auto-run Totals companion) lists packages handled in a date range — submitter, documents, fees, who previewed/recorded and when — with totals.",
+		"legacySource": "Server DB: eRecordingWorkflow (ID, PackageID, WorkflowID preview/record, UserInitials, ActionStartTime, ActionEndTime, IsActionComplete) written by ctleRecordingGateway.AddeREcordingWorkflowRecord/UpdateWorkflowRecord; RCVeRecordingReceipt (ReceiptID, PackageID) written by CDALReceipt on save. Package data in the ccserecordinginternal DB (packages, documents, transactions, filers). Report via catalog SPs ids 31/33 (not in repo).",
+		"nxtToday": "CCSERecordingInternalDbContext (Data/CCSERecordingInternal) maps Packages (ReviewStatus, ReceivedTime, ReviewedTime, Submitter, Filer), Documents (PackageId, DocNo, Kind, fees, ReceiptNumber set after recording), Transactions, Filers — the same eRecording DB, separate from the NXT DB. PackageAudits (Data/PackageAudit.cs, NXT DB: PackageId, DocumentCount, OldStatus, NewStatus, UserId, ProcessStartedAt, ProcessFinishedAt) is written by PackageController complete-preview and reject-package. Gaps: reject-package writes NewStatus=RegisterPreviewed instead of RegisterRejected; recording completion (CompleteERecoridingDocumentsUseCase.SetPackageAsProcessed) writes no PackageAudit; RcvReceipts has no PackageId (eRecording receipts are only identifiable by Source/Origination 'eRecording' or Documents.ReceiptNumber).",
+		"howToImplement": [
+			"Fix PackageController.RejectPackage to set NewStatus=RegisterRejected, and add a PackageAudit (OldStatus=RegisterInProcess, NewStatus=RegisterRecorded, ProcessStartedAt from the exclusive-access record, ProcessFinishedAt=UtcNow) in CompleteERecoridingDocumentsUseCase.SetPackageAsProcessed.",
+			"Schema: add `int? ERecordingPackageId` (indexed) to RcvReceipts via EF migration and set it in CompleteERecoridingDocumentsUseCase where the receipt is built (it already holds _package).",
+			"Legacy migration: eRecordingWorkflow rows with IsActionComplete=1 → PackageAudits (PackageId=PackageID; preview → Old=NotReviewed/New=RegisterPreviewed, record → Old=RegisterPreviewed/New=RegisterRecorded; UserId via Users.Username=UserInitials; ProcessStartedAt/FinishedAt = ActionStart/EndTime; DocumentCount = count of documents). RCVeRecordingReceipt → RcvReceipts.ERecordingPackageId through the receipt id map.",
+			"Report: give the reports Worker read access to the eRecording schema (second connection, or cross-schema `ccserecordinginternal.packages` on the same MySQL server as legacy did) and join PackageAudits → packages/documents/transactions → RcvReceipts by ERecordingPackageId, filtered on PackageAudits.CreatedAt."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"Report SP bodies (catalog ids 31/33) — exact columns and whether they count by package or document.",
+			"Is the eRecording DB on the same MySQL server/credentials the reports Worker uses?"
+		]
+	},
+	{
+		"id": "card-processor",
+		"title": "Card processor transaction details",
+		"summary": "Legacy integrated a card processor and logged each transaction (fee, processor ids, settlement reference) in CCSCreditCardRecords; NXT only records a manually entered card payment (account + amount).",
+		"whatItIs": "Counties with 'Process Credit Card' enabled charged cards through CCS's processor integration. Each attempt wrote a CCSCreditCardRecords row (guid, receipt, amounts in cents, convenience fee, validity, vendor token, processor dates/references) and errors to CCSCreditCardErrors; voiding such a receipt triggered a processor refund. Without the integration, card payments were just keyed in as 'pay account' payments.",
+		"whyReportsNeedIt": "Credit Card Activity lists each processed transaction with transaction date, bank transfer (settlement) reference and amount, grouped by processing date. The Franklin TN 'no reader' card report lists card activity for keyed (no card reader) transactions.",
+		"legacySource": "CCSCreditCardRecords (ID, CCS_Guid, ReceiptId, VendorID, ReceiptTotal/RODAmount/CardFee in cents, IsValid, VendorToken, processor result fields set by the external CCSControls CCSCreditCardDetails form) linked via CDALReceipt (UPDATE CCSCreditCardRecords SET ReceiptId=… WHERE CCS_Guid=…); CCSCreditCardErrors. Reports read via SPs Get_CreditCardReport / Get_CardReport_NoReader (bodies not in repo). rcvreceiptpayaccountpayments holds the plain card payment.",
+		"nxtToday": "CardPayment (Data/CCSServerharmett/RcvReceiptPayment.cs, TPH on RcvReceiptPayments) has only Acct, Amount, CreatedAt, RcvReceiptId; created in CompleteCashieringDocumentsUseCase/CompleteNoCashieringDocumentUseCase and editable in Ledger. No processor integration, card fee, transaction id, settlement reference or entry mode anywhere in NXT.",
+		"howToImplement": [
+			"Decide first whether NXT will process cards itself. If not, the reports can be rebuilt as 'card payments by receipt' from CardPayment (ReceiptNumber, From, CreatedAt, Acct, Amount) — small, but the bank transfer reference column disappears; confirm with the business.",
+			"If processing is in scope: add CardTransactions (Id, RcvReceiptId FK null, CardPaymentId FK null, Processor, ProcessorTransactionId, Status, EntryMode Reader/Keyed, AmountCents/Amount, CardFee, ProcessedAt, SettlementDate, BankTransferReference, VendorToken, RawResponseJson, CreatedAt) via EF migration; the payment integration use case writes it before CardPayment is saved and links them.",
+			"Legacy migration: CCSCreditCardRecords WHERE ReceiptId>0 → CardTransactions, mapping ReceiptId via the legacy→NXT receipt id map, cents ÷ 100, IsValid → Status, processor date/reference columns as named in Get_CreditCardReport.",
+			"Report query: Credit Card Activity = CardTransactions JOIN RcvReceipts WHERE ProcessedAt in range (optionally ReceiverName/CcsId filters), grouped by DATE(ProcessedAt); No-Reader = same filtered on EntryMode='Keyed'."
+		],
+		"effort": "L",
+		"openQuestions": [
+			"Will NXT integrate a card processor, and which one? Column set depends on it.",
+			"Get_CreditCardReport and Get_CardReport_NoReader bodies (legacy DB) — needed to know which CCSCreditCardRecords columns become 'Transaction Date', 'ProcessDate' and 'Bank Transfer Reference', and how 'no reader' is detected."
+		]
+	},
+	{
+		"id": "bulk-print-log",
+		"title": "Bulk image print log",
+		"summary": "No legacy code writes a bulk-print log; the report's SP most likely lists recorded documents with images in a date range (the same selection Bulk Print uses from ScanLog), which NXT may already cover from LandRecords — needs the SP body to confirm.",
+		"whatItIs": "Bulk Print lets staff print all document images recorded in a date range (e.g. for book binding). The 'Bulk Print Image List' report (JIRA 2447) prints the list of documents that bulk print would cover.",
+		"whyReportsNeedIt": "The report lists each document (book/page, kind, doc no, page count) in the date range so staff can check the printed output.",
+		"legacySource": "Report runs SP GetBulkPrintImageList(FromDate, ToDate) — body not in repo. The Bulk Print screen (frmPrintBulk) selects documents from scanlog joined to the land-records receipt items on DocNo/Kind with rdate in range; eRecorded docs also get a ScanLog row (frmERecordingImages) 'to allow bulk print by date range'. No VB code inserts any print-log table.",
+		"nxtToday": "NXT has no print log and no ScanLog of its own (ScanLog exists only as a back-sync model to the legacy DB, Data/CCSServerharmettLegacy/ScanLog.cs). It does have LandRecords (Book, Page, Code/Kind, DocNo, Image, NumberPages/LastPage, CreatedAt) and RcvReceiptItems (Imagesavailable, PageCount, LandRecordId) with the receipt date.",
+		"howToImplement": [
+			"Get the GetBulkPrintImageList body from a legacy DB. If it reads scanlog/receipt items (expected), no NXT change is needed: query LandRecords JOIN RcvReceiptItems JOIN RcvReceipts WHERE ReceiptDate in range AND ri.Imagesavailable > 0, ordered by book type, Book, Page.",
+			"If it really reads a print-history table: add BulkPrintJobs (Id, UserId, CreatedAt, FromDate, ToDate, BookTypeId, DocumentCount) and BulkPrintJobItems (JobId, LandRecordId, Pages) via EF migration, written by the NXT bulk-print endpoint when a job is submitted, and migrate the legacy table 1:1.",
+			"If scan details (scanned page count, scanned by) are required, this depends on the scan-log gap."
+		],
+		"effort": "M",
+		"openQuestions": [
+			"GetBulkPrintImageList SP body and output columns (decides between 'no change' and a new log table).",
+			"Does NXT have a bulk print feature yet? If not, the report's purpose may move with it."
+		]
+	}
+]

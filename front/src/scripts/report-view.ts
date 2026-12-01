@@ -9,6 +9,7 @@ import {
 import { focusElement, h, icon, nextId, scrollToElement } from "../lib/dom";
 import { toast } from "../lib/feedback";
 import { findRange, parseIsoDate, toIsoDate } from "../lib/format";
+import { createBuildGuide, type GuideContext } from "./build-guide";
 import { createResultCard } from "./result-card";
 
 type Control = HTMLInputElement | HTMLSelectElement;
@@ -70,62 +71,12 @@ export function reportHeader(def: ReportDefinition): HTMLElement {
 /** Builds the full view for one catalog entry: header, parameter form and result area. */
 export function createReportView(
 	def: ReportDefinition,
-	callbacks: { onGenerated: (report: GeneratedReport) => void },
+	context: { guide: GuideContext; onGenerated: (report: GeneratedReport) => void },
 ): HTMLElement {
 	const root = h("div", { class: "report-view" }, reportHeader(def));
 
 	if (!isAvailable(def)) {
-		const blockers = def.blockers;
-		const procedures = blockers?.storedProcedures ?? [];
-		const missing = blockers?.missingInNxt ?? [];
-		const sources = blockers?.legacySources ?? [];
-		const chipList = (label: string, items: string[], mono: boolean) =>
-			items.length
-				? h(
-						"div",
-						{ class: "why__group" },
-						h("h4", { class: "why__label" }, label),
-						h("ul", { class: "why__chips" }, ...items.map((text) => h("li", { class: `tag${mono ? " tag--mono" : ""}` }, text))),
-					)
-				: null;
-
-		root.appendChild(
-			h(
-				"section",
-				{ class: "card why", "aria-labelledby": `why-${def.id}` },
-				h(
-					"div",
-					{ class: "why__head" },
-					h("span", { class: "why__icon" }, icon("info", 20)),
-					h(
-						"div",
-						null,
-						h("p", { class: "why__eyebrow", id: `why-${def.id}` }, "Why it's not available"),
-						h("h2", { class: "why__reason" }, def.unavailableReason || "This report is not yet available"),
-					),
-				),
-				procedures.length || missing.length
-					? h(
-							"div",
-							{ class: "why__section" },
-							h("h3", { class: "why__heading" }, "What's needed"),
-							chipList("Requires stored procedures", procedures, true),
-							chipList("Missing in NXT", missing, false),
-						)
-					: null,
-				blockers?.details
-					? h("div", { class: "why__section" }, h("h3", { class: "why__heading" }, "Details"), h("p", { class: "why__details" }, blockers.details))
-					: null,
-				sources.length
-					? h(
-							"div",
-							{ class: "why__section" },
-							h("h3", { class: "why__heading" }, "Legacy source"),
-							h("ul", { class: "why__chips" }, ...sources.map((text) => h("li", { class: "tag tag--mono" }, text))),
-						)
-					: null,
-			),
-		);
+		root.appendChild(createBuildGuide(def, context.guide));
 		return root;
 	}
 
@@ -149,7 +100,7 @@ export function createReportView(
 		let matched = false;
 		for (const { preset, button } of presetButtons) {
 			const [a, b] = preset.range();
-			const isMatch = !matched && toIsoDate(a) === from && toIsoDate(b) === to;
+			const isMatch: boolean = !matched && toIsoDate(a) === from && toIsoDate(b) === to;
 			matched ||= isMatch;
 			button.setAttribute("aria-pressed", String(isMatch));
 		}
@@ -272,7 +223,7 @@ export function createReportView(
 			const report = await generateReport(def.id, params);
 			resultRegion.replaceChildren(createResultCard(report, { variant: "generated", definition: def, previewOpen: !window.matchMedia("(min-width: 1180px)").matches }));
 			toast("Report generated");
-			callbacks.onGenerated(report);
+			context.onGenerated(report);
 			// Only if this report is still the one on screen (the user may have moved on).
 			if (resultRegion.isConnected && !resultRegion.closest("[hidden]")) scrollToElement(resultRegion);
 		} catch (err) {

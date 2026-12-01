@@ -1,7 +1,7 @@
 import { getSessionUser, login, logout, type SessionUser } from "./auth";
 import { missingNxtConfig, withNxt } from "./nxt";
-import { ReportInputError } from "./reports/common";
-import { getReport, REPORTS } from "./reports/registry";
+import { GAPS_WITH_REPORTS, getReport, getReportModule, REPORTS } from "./reports/registry";
+import { ReportInputError } from "./reports/shared/params";
 import { toCatalogEntry, type Format, type Params, type ReportSummary } from "./reports/types";
 
 type Click = {
@@ -197,6 +197,25 @@ async function generateReport(reportId: string, request: Request, env: Env, user
 	}
 }
 
+/**
+ * Runs a report (draft or ready) like POST /reports/:id but stores nothing, and returns everything a
+ * developer needs to debug it: SQL, bound values, timings, sample rows and the built data.
+ */
+async function debugReport(reportId: string, request: Request, env: Env): Promise<Response> {
+	const report = getReportModule(reportId);
+	if (!report) return json(env, { error: getReport(reportId) ? "This report has no module yet" : "Unknown report" }, 404);
+
+	const params = report.parseParams(await request.json().catch(() => null));
+	if (typeof params === "string") return json(env, { error: params }, 400);
+
+	try {
+		return json(env, await withNxt(env, (conn) => report.debug({ conn, now: new Date() }, params)));
+	} catch (err) {
+		if (err instanceof ReportInputError) return json(env, { error: err.message }, 400);
+		throw err;
+	}
+}
+
 async function reportHistory(request: Request, env: Env): Promise<Response> {
 	const url = new URL(request.url);
 	const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 100);
@@ -285,7 +304,7 @@ export default {
 			if (method === "POST" && pathname === "/clicks") return await createClick(request, env);
 			if (method === "GET" && pathname === "/reports") {
 				// Static per deployment: let browsers reuse it for a few minutes.
-				const res = json(env, { reports: REPORTS.map(toCatalogEntry) });
+				const res = json(env, { reports: REPORTS.map(toCatalogEntry), gaps: GAPS_WITH_REPORTS });
 				res.headers.set("Cache-Control", "public, max-age=300");
 				return res;
 			}
@@ -293,6 +312,9 @@ export default {
 
 			const generate = pathname.match(/^\/reports\/([a-z0-9-]+)$/);
 			if (method === "POST" && generate) return await generateReport(generate[1], request, env, user);
+
+			const debug = pathname.match(/^\/reports\/([a-z0-9-]+)\/debug$/);
+			if (method === "POST" && debug) return await debugReport(debug[1], request, env);
 
 			const info = pathname.match(/^\/files\/([^/]+)\/info$/);
 			if (method === "GET" && info) return await fileInfo(decodeURIComponent(info[1]), request, env);

@@ -1,0 +1,1751 @@
+[
+	{
+		"id": "ledger-detail",
+		"title": "Ledger Detail Report",
+		"category": "Ledger",
+		"unavailableReason": "Needs void and refund data",
+		"description": "Lists receipt headers and receipt items with payment methods, fees, voided lines and totals.",
+		"legacyName": "Ledger Detail Report",
+		"plan": {
+			"shows": "The clerk's full daily cashiering ledger: every receipt (number, date, receiver, payer, address, cash/check/ACH/card/escrow/change, total) followed by its items (code, book/page, doc no, time, line total and a fee breakdown), with daily fee-category totals, a VOIDED ITEMS section per day, and report totals. Used by finance/bookkeeping to balance the day.",
+			"needs": [
+				"item-void",
+				"refunds",
+				"vital-fees",
+				"state-fees",
+				"hunt-fish-licenses",
+				"doctype-recvcode"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-detail/: run it with POST /reports/ledger-detail/debug and list what is left with `grep -rn TODO back/src/reports/ledger-detail`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Close item-void first (the per-day VOIDED ITEMS section and its void total are part of the layout); refunds only matter for Orange (ADRLedgerDetailedReport_Refund adds a Refund column), so it can follow.",
+				"Header query: RcvReceipts r with date range on r.ReceiptDate (or item-ID range on RcvReceiptItems.Id), filters r.ReceiverName, r.DepartmentId, r.LocationId, station = suffix of r.ReceiptNumber after '-'; tender columns from RcvReceiptPayments grouped by Discriminator (CashPayment, CheckPayment, AchPayment, CardPayment = legacy PayAccount, EscrowPayment), change = r.ChangeDue, total = r.RcvReceiptTotal.",
+				"Item query: RcvReceiptItems ri JOIN DocTypes dt ON dt.Code = ri.ReceivingCode, ordered by r.ReceiptDate, void flag, r.ReceiptNumber, ri.Id; time = ri.CreatedAt. Fee text per item from the flattened NXT columns (RecordingPrice?, SpecialFee, FloodplainMappingFee, XferStamps, LandTransferFee, DcrFee, PensionFund, AutomationFund, StateGeneralFund, StateTreasurerAmount, CountyReceipts) using the labels in CLedgerWVDetailedReportItem.vb ('Record:', 'Special Fee:', 'Transfer Stamps:'...).",
+				"Accumulate per-day fee-category totals (key = date~fee label), daily tender/line/void totals and report totals exactly as CWVDetailedLedgerReport.vb does; skip zero fees.",
+				"Reproduce ADRLedgerDetailedReport.Designer.vb (receipt band + item band + fee-category and void footers)."
+			],
+			"effort": "L",
+			"notes": "Quick win possible for NC/SC land-records + no-book receipts: ship without the VOIDED ITEMS section (NXT cannot void items, so every NXT item is live) and without the Orange Refund column; omit vital, hunt/fish, wills, marriage, certificate-of-redemption and candidate-filing items (no NXT columns) and say so in the header. Open: legacy rcvlandrecordsreceiptitem.Fee ('Record:') has no obvious NXT column; confirm whether RecordingPrice or BaseCharge holds it in the migration sheet. Migrated legacy voided items, if they were copied into RcvReceiptItems, would show as live until item-void is closed."
+		}
+	},
+	{
+		"id": "ledger-summary",
+		"title": "Ledger Summary Report",
+		"category": "Ledger",
+		"unavailableReason": "Needs legacy fee components",
+		"description": "Summarizes instrument counts and allocated fees by recording date and document code.",
+		"legacyName": "Ledger Summary Report",
+		"plan": {
+			"shows": "Per recording date and instrument code: count, line total and the fee/fund allocation columns (recording fee, special fee, floodplain, excise/transfer stamps, land transfer, DCR, pension, automation, state funds, county receipts), plus payment-type totals. Used by the clerk's finance staff for daily fund distribution.",
+			"needs": [
+				"vital-fees",
+				"state-fees",
+				"hunt-fish-licenses",
+				"doctype-recvcode"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-summary/: run it with POST /reports/ledger-summary/debug and list what is left with `grep -rn TODO back/src/reports/ledger-summary`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Close state-fees for any non-NC county (WV/KY/OH/TN fee columns) and vital-fees for the vital-records and marriage sections; hunt-fish-licenses only for WV/KY.",
+				"One aggregate per receipt-item category, all on RcvReceiptItems ri JOIN RcvReceipts r JOIN DocTypes dt ON dt.Code = ri.ReceivingCode JOIN BookTypes bt ON bt.Id = dt.BookTypeId, filtered by date range on r.ReceiptDate (legacy used item RDate), receiver, station suffix, DepartmentId, LocationId; GROUP BY DATE(r.ReceiptDate), dt.Code selecting bt.IndexCategory, bt.BookName, dt.InstrType, COUNT(*), SUM(ri.LineTotal).",
+				"NC/SC land records (Book/Page NOT NULL): SUM of fee, SpecialFee, FloodplainMappingFee, XferStamps, LandTransferFee, DcrFee, PensionFund, AutomationFund, StateGeneralFund, StateTreasurerAmount, CountyReceipts. No-book (Book IS NULL AND Page IS NULL): fee, SpecialFee, PensionFund, AutomationFund, CountyReceipts. Escrow credit: SUM(ri.LineTotal) for items referenced by AccountTransactions.EscrowCreditReceiptItemId.",
+				"Payment-type totals from RcvReceiptPayments by Discriminator over the same receipts (legacy GetLedgerPaymentTypeTotals in CDalLedger.vb).",
+				"Order by book, date, code; reproduce ADRLedgerSummaryReport.Designer.vb (ADRLedgerSummaryReportWV.Designer.vb for WV)."
+			],
+			"effort": "L",
+			"notes": "Quick win for NC: land-records + no-book + escrow-credit sections and payment totals are fully in NXT; omit the vital-records (VitalRecordsReceipts) and NC marriage (NCCTF/DVCF) sections and label the report accordingly. doctype-recvcode only matters for migrated legacy items whose ReceivingCode differs from DocTypes.Code (NXT writes ReceivingCode = Kind = DocTypes.Code). The commented-out pension-rounding procedure (Get_LedgerRollupReportTotalsWithoutRounding) is not used."
+		}
+	},
+	{
+		"id": "ledger-summary-rollup",
+		"title": "Ledger Summary Report - Rollup",
+		"category": "Ledger",
+		"unavailableReason": "Needs legacy fee components",
+		"description": "Rolls up instrument counts and allocated fees by document code across the selected interval.",
+		"legacyName": "Ledger Summary Report - Rollup",
+		"plan": {
+			"shows": "Same as Ledger Summary but collapsed per instrument code across the whole range (no per-day rows). Used for monthly/period fund distribution.",
+			"needs": [
+				"vital-fees",
+				"state-fees",
+				"hunt-fish-licenses",
+				"doctype-recvcode"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-summary-rollup/: run it with POST /reports/ledger-summary-rollup/debug and list what is left with `grep -rn TODO back/src/reports/ledger-summary-rollup`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Build ledger-summary first; this is the same query set with GROUP BY dt.Code only (no date) and ORDER BY book, code.",
+				"Same gap order: state-fees (non-NC), vital-fees, hunt-fish-licenses (WV/KY).",
+				"Note the legacy rollup screen has no department/location filter; keep receiver and station filters.",
+				"Reuse the ledger-summary PDF layout (ADRLedgerSummaryReport.Designer.vb) without the date column."
+			],
+			"effort": "S",
+			"notes": "Ships with ledger-summary; same NC quick win (land records + no-book + escrow credit, vital and marriage sections omitted)."
+		}
+	},
+	{
+		"id": "hunt-fish",
+		"title": "Hunting And Fishing Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs license and stamp data",
+		"description": "Summarizes quantities and fees by hunting or fishing license and stamp code.",
+		"legacyName": "Hunting And Fishing Report",
+		"plan": {
+			"shows": "WV (and KY) hunting & fishing license sales summary: per license code and per stamp code, the count sold and fees collected, with totals. Used by counties that act as DNR license agents to remit to the state.",
+			"needs": [
+				"hunt-fish-licenses"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/hunt-fish/: run it with POST /reports/hunt-fish/debug and list what is left with `grep -rn TODO back/src/reports/hunt-fish`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Close hunt-fish-licenses first: NXT has no license/stamp sale lines (legacy rcvhfreceiptitemlicense: LicenseCode, LicenseName, Price; rcvhfreceiptitemstamp: Code, StampName, Price, ApplicationType).",
+				"Licenses: SELECT LicenseCode, LicenseName, COUNT(*), SUM(Price) FROM <license lines> JOIN RcvReceiptItems ri JOIN RcvReceipts r WHERE r.ReceiptDate in range [+ receiver, station] GROUP BY LicenseCode.",
+				"Stamps: same with WHERE ApplicationType <> 2, GROUP BY Code.",
+				"Reproduce ADRHFSummary.Designer.vb (license block, stamp block, grand total)."
+			],
+			"effort": "L",
+			"notes": "Only for counties with the WVHuntFish feature. Ask the business whether any NXT county still sells hunt/fish licenses at the clerk's counter; if not, retire the report instead of building the gap. Legacy also excludes void items."
+		}
+	},
+	{
+		"id": "ncautomation-fund",
+		"title": "NC Automation Fund Report",
+		"category": "Distribution",
+		"unavailableReason": "Needs marriage receipt history",
+		"description": "Calculates the North Carolina automation fund amount from daily deposits and statutory deductions.",
+		"legacyName": "NC Automation Fund Report",
+		"plan": {
+			"shows": "NC statutory Automation Enhancement & Preservation Fund calculation per deposit date: total deposits less excise tax, floodplain fees, 1.5% supplemental retirement, $25 per marriage license and escrow credits, then 10% of the subject amount, with monthly and report totals. Used by NC register of deeds to compute the monthly fund transfer.",
+			"needs": [
+				"nc-marriage-items"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ncautomation-fund/: run it with POST /reports/ncautomation-fund/debug and list what is left with `grep -rn TODO back/src/reports/ncautomation-fund`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Gross deposits per day: SUM(r.RcvReceiptTotal) FROM RcvReceipts r GROUP BY DATE(r.ReceiptDate) (legacy date mode cross-joins receipt and item tables, inflating this; do NOT copy that).",
+				"LessTax / LessFloodplain per day: SUM(ri.XferStamps), SUM(ri.FloodplainMappingFee) over land-record items (Book/Page NOT NULL).",
+				"Marriage license count per day: COUNT of no-book items (Book IS NULL AND Page IS NULL) with ri.DocType = 'ML' — this is how legacy counts them (hard-coded 'ML', $25 deduction, 10% rate in CLedgerNCAutomationFundReport.vb). Close nc-marriage-items only if NXT does not record license sales as 'ML' no-book items.",
+				"Escrow credit per day: SUM(ri.LineTotal) for items in AccountTransactions.EscrowCreditReceiptItemId; TotalDeposit -= escrow credit; LessSuppRet = (TotalDeposit - LessTax) * 0.015; Subject = TotalDeposit - LessTax - 25*MLCount - LessSuppRet - LessFloodplain; Fund = Subject * 0.10.",
+				"Reproduce ADRNCAutomationFund.Designer.vb (daily rows, monthly subtotal, report total)."
+			],
+			"effort": "M",
+			"notes": "Likely quick win: everything except the marriage-license count is in NXT today. Legacy bug: the rcvmarrncreceiptitem query writes the marriage COUNT into LessEscrowCredit (then overwritten by escrow totals when UserAccounting is on); do not reproduce it, so nc-marriage-items is really only needed to count licenses if NXT sells them outside receipt items. Ask the business to confirm the $25/10% constants are still statutory."
+		}
+	},
+	{
+		"id": "deedofconveyance",
+		"title": "Deed Of Conveyance Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs party status fields",
+		"description": "Lists deeds, grantors and grantees, and totals their recorded valuations.",
+		"legacyName": "Deed Of Conveyance Report",
+		"plan": {
+			"shows": "List of deeds (Kind = DEED) in a date range with doc no, date, book/page, description, all grantors and grantees with their status annotations, and the valuation entered at the counter, plus a valuation total. Used by tax assessor / county finance for property transfer tracking.",
+			"needs": [
+				"party-annotations"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/deedofconveyance/: run it with POST /reports/deedofconveyance/debug and list what is left with `grep -rn TODO back/src/reports/deedofconveyance`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Query: LandRecords lr JOIN RcvReceiptItems ri ON ri.LandRecordId = lr.Id JOIN RcvReceipts r ON r.Id = ri.RcvReceiptId WHERE lr.Kind = 'DEED' AND lr.Date in range [+ r.ReceiverName, station suffix of r.ReceiptNumber]; valuation = ri.Valuation (one per doc no).",
+				"Parties: LandRecordParties p WHERE p.LandRecordId = lr.Id AND p.IsActive ORDER BY p.Type, p.Seq; Type 'OR' = grantor, 'EE' = grantee; display 'NAME, GIVEN \\STATUS' using p.Status as the annotation (legacy IDX_4/5 firm status, IDX_6-9 given-name status).",
+				"Group rows per doc no and de-duplicate parties as HandleRekeyRecordset in CLedgerDeedConveyanceReport.vb does; sum ValuationTotal once per doc no.",
+				"Reproduce ADRLedgerDeedOfConveyance.Designer.vb."
+			],
+			"effort": "M",
+			"notes": "Quick win: NXT LandRecordParties.Status is the per-name status (NXT writes it on index/rekey), so NXT-indexed deeds can ship now. party-annotations remains open only for migrated legacy rows: verify the migration copied IDX_4..IDX_9 into LandRecordParties.Status (the CSV import path sets Status = ''). Legacy had separate statuses for firm/given1/given2 on one row; NXT has one Status per party name."
+		}
+	},
+	{
+		"id": "transfer",
+		"title": "Transfer Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs party status fields",
+		"description": "Lists land transfers with parcel identifiers, conveyance details and grantor and grantee names.",
+		"legacyName": "Transfer Report",
+		"plan": {
+			"shows": "WV-style property transfer report: per recorded document with additional index data, the date, district, map, parcel, book/page, character of interest conveyed, original quantity, part conveyed, exceptions/reservations, remarks, and grantor/grantee names. Sent to the county assessor.",
+			"needs": [
+				"party-annotations"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/transfer/: run it with POST /reports/transfer/debug and list what is left with `grep -rn TODO back/src/reports/transfer`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Query: LandRecordAdditionalIndexData aid JOIN LandRecords lr ON lr.Id = aid.LandRecordId WHERE lr.Date in range; fields aid.District, aid.Map, aid.Parcel, aid.CharacterOfInterestConveyed, aid.OriginalQuantity, aid.PartConveyed, aid.ExceptionsAndReservations, aid.OriginalRemarks, lr.Book, lr.Page, lr.Date.",
+				"Receiver/station filters: join RcvReceipts r ON r.Id = lr.RcvReceiptId (legacy referenced a receipt alias it never joined, so these filters were broken; decide whether to keep them).",
+				"Parties from LandRecordParties (IsActive, Type OR/EE, Seq) formatted 'NAME, GIVEN \\STATUS', de-duplicated per document as getTransferItemsForTable in CDalLedger.vb does; one output row per book:page.",
+				"Order by lr.Date, lr.DocNo; reproduce ADRTransferReport.Designer.vb."
+			],
+			"effort": "M",
+			"notes": "Quick win for NXT-indexed records (same Status caveat as deedofconveyance). Legacy shows 'Transfer report not implemented for NC' and returns nothing for NC counties; only build for WV-style counties that fill additional index data. Legacy strips the first 17 characters of Grantor (Mid(Grantor,18)) — a legacy sort prefix; NXT names have no prefix."
+		}
+	},
+	{
+		"id": "grantee",
+		"title": "Grantee Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs Kentucky fee components",
+		"description": "Lists recorded instruments by book with party names, page ranges, transfer tax and recording fees.",
+		"legacyName": "Grantee Report",
+		"plan": {
+			"shows": "Kentucky grantee book: per recording date and book type, each recorded instrument with grantee (and short grantor), instrument, book, page range, page count, transfer tax and the KY fee split (clerk fee, paid flag, postage, state fee, housing, archive), with book and date totals. Used by KY clerks for the state fee report.",
+			"needs": [
+				"state-fees"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/grantee/: run it with POST /reports/grantee/debug and list what is left with `grep -rn TODO back/src/reports/grantee`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Close state-fees for KY first: ClerkFee, Postage, StateFee, HousingFund, ArchiveFee per receipt item are the report's main columns (XferStamps already exists).",
+				"Query: RcvReceiptItems ri JOIN RcvReceipts r JOIN DocTypes dt ON dt.Code = ri.ReceivingCode JOIN BookTypes bt ON bt.Id = dt.BookTypeId LEFT JOIN LandRecords lr ON lr.Id = ri.LandRecordId WHERE ri.Book IS NOT NULL AND bt.BookName <> 'NO BOOK' AND r.ReceiptDate in range; order by date, bt.SortIndex, bt.BookName, ri.Book, ri.Page; keep one row per book/page/kind.",
+				"Grantee/grantor from LandRecordParties (first EE / first OR by Seq); page range = Page .. Page + PageCount - 1; PD = 'paid' when the receipt has cash or check payments.",
+				"Reproduce ADRLedgerPikeKYGranteeReport.Designer.vb with per-book and per-date totals."
+			],
+			"effort": "M",
+			"notes": "KY-only in practice: the legacy SQL reads KY fee columns, so other states fail. No honest quick win — without the KY fee columns most of the report would be blank."
+		}
+	},
+	{
+		"id": "grantee-pike-booktype-filter",
+		"title": "Grantee Report - Pike, KY",
+		"category": "County-specific",
+		"unavailableReason": "Not active in legacy app",
+		"description": "Defines a Pike-style grantee listing with a book-type filter and grantor shown for mortgages. (Pike, KY)",
+		"legacyName": "Grantee Report - Pike, KY",
+		"plan": {
+			"shows": "Intended Pike County, KY variant of the Grantee report filtered by book type, showing the grantor beside mortgages. It never ran in legacy (the menu id is registered but not dispatched).",
+			"needs": [
+				"state-fees"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/grantee-pike-booktype-filter/: run it with POST /reports/grantee-pike-booktype-filter/debug and list what is left with `grep -rn TODO back/src/reports/grantee-pike-booktype-filter`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Confirm with Pike County whether they want it at all; legacy never executed it.",
+				"If yes, build grantee first, then add a book-type multi-select (filter bt.BookName IN (...)) and append '(short grantor)' to the grantee when dt.InstrType = 'MORTGAGE' (CLedgerPikeKyGranteeReport.vb branch for this id).",
+				"Same layout ADRLedgerPikeKYGranteeReport.Designer.vb without the ShortGrantor column."
+			],
+			"effort": "S",
+			"notes": "Recommend dropping from the catalog unless Pike asks for it; it is dead code in legacy."
+		}
+	},
+	{
+		"id": "scanning-reconciliation",
+		"title": "Scanning Reconciliation Report",
+		"category": "Indexing",
+		"unavailableReason": "Needs scanning data",
+		"description": "Compares recorded and scanned page counts and flags missing scans, scan errors or indexing status.",
+		"legacyName": "Scanning Reconciliation Report",
+		"plan": {
+			"shows": "For each recorded land document in a range: doc no, book/page, recording date/time, recorded page count, index status (Not Indexed / Unverified / Verified), and the latest scan's date/time, scanned page count and scan errors, with totals of docs, recorded pages and scanned pages. Used by recording staff to find documents not scanned or scanned with the wrong page count.",
+			"needs": [
+				"scan-log"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/scanning-reconciliation/: run it with POST /reports/scanning-reconciliation/debug and list what is left with `grep -rn TODO back/src/reports/scanning-reconciliation`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Close scan-log first: NXT has no scan event with date/time, scanned page count and error text.",
+				"Base query: RcvReceipts r JOIN RcvReceiptItems ri ON ri.RcvReceiptId = r.Id LEFT JOIN LandRecords lr ON lr.Id = ri.LandRecordId WHERE ri.Book IS NOT NULL AND r.ReceiptDate in range [+ receiver, station] ORDER BY ri.DocNo; recorded pages = ri.PageCount; time = ri.CreatedAt.",
+				"Index status from lr.Status: no land record or Recorded -> 'Not Indexed', Verified -> 'Verified', anything else -> 'Unverified'.",
+				"Latest scan per DocNo/Book/Page from the new scan log (ORDER BY scan time DESC LIMIT 1); totals: doc count, SUM(recorded pages), SUM(scanned pages).",
+				"Reproduce ADRLedgerScanRecon.Designer.vb (Flag column is created but never filled in legacy)."
+			],
+			"effort": "M",
+			"notes": "Partial quick win: ship recorded docs + index status + an 'image available' column from ri.Imagesavailable / lr.Image, and compare ri.PageCount with lr.NumberPages; omit scan date/time, scanned page count and errors. Legacy's Index Type parameter is ignored by the query. Legacy excludes void items."
+		}
+	},
+	{
+		"id": "data-export",
+		"title": "Data Backup Report",
+		"category": "Utilities",
+		"unavailableReason": "Needs backup log data",
+		"description": "Prints a history of backup and export operations.",
+		"legacyName": "Data Backup Report",
+		"plan": {
+			"shows": "History of workstation data backups/exports in a date range: date, export type, description, user and output location. Used by IT/admin to prove backups ran.",
+			"needs": [
+				"backup-log"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/data-export/: run it with POST /reports/data-export/debug and list what is left with `grep -rn TODO back/src/reports/data-export`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Ask the business whether NXT has any user-triggered export/backup that needs an audit trail; NXT backups are server-side, so this is likely obsolete.",
+				"If needed, close backup-log (table with LogDate, ExportType, Description, UserName, OutputLocation written by the NXT export feature).",
+				"Query: SELECT * FROM <backup log> WHERE DATE(LogDate) BETWEEN ? AND ? ORDER BY LogDate; reproduce ADRDataExport.Designer.vb (simple list)."
+			],
+			"effort": "S",
+			"notes": "Recommend retiring unless an NXT export feature exists. Legacy data (DataBackupLog) could be migrated as read-only history if auditors need it."
+		}
+	},
+	{
+		"id": "daily-station-receipts",
+		"title": "Daily Receipts - Station Ledger Report",
+		"category": "Receipts",
+		"unavailableReason": "Needs refund data",
+		"description": "Lists receipt collections and payment totals grouped by workstation.",
+		"legacyName": "Daily Receipts - Station Ledger Report",
+		"plan": {
+			"shows": "Daily receipts grouped by workstation: entry time, receipt number, customer, number and amount of checks, ACH, cash, card (pay account) and escrow amounts, with per-station and combined totals. Used to balance each cash drawer/station at close of day.",
+			"needs": [
+				"refunds"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/daily-station-receipts/: run it with POST /reports/daily-station-receipts/debug and list what is left with `grep -rn TODO back/src/reports/daily-station-receipts`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Query: RcvReceipts r LEFT JOIN RcvReceiptPayments p ON p.RcvReceiptId = r.Id, aggregated per receipt: COUNT and SUM of CheckPayment, SUM of AchPayment, CashPayment, CardPayment, EscrowPayment; r.ReceiptDate range (or item-ID range via RcvReceiptItems.Id), DepartmentId, LocationId; station = text after '-' in r.ReceiptNumber ('wp' -> 0).",
+				"Cash column: if check total > r.RcvReceiptTotal then RcvReceiptTotal - check + refund, else cash - r.ChangeDue (CLedgerDailyReceiptsReport.vb getStationRS); use refund = 0 until the refunds gap is closed.",
+				"Group by station (ORDER BY CAST(station AS UNSIGNED), ReceiptNumber), station subtotal rows, then combined totals.",
+				"Reproduce ADRLedgerDailyStationReceipts.Designer.vb (multi-line cells per group, like daily-check-report/pdf.ts)."
+			],
+			"effort": "S",
+			"notes": "Quick win: ship now with refund = 0. That is exact for NXT receipts (NXT has no refund flow; overpayment is ChangeDue). Only migrated legacy receipts with a legacy Refund amount (Orange, JIRA 2462) would show a negative cash amount. Verify NXT ReceiptNumber keeps the legacy 'NNNN-SSS' station suffix."
+		}
+	},
+	{
+		"id": "daily-personnel-receipts",
+		"title": "Daily Receipts - Personnel Ledger Report",
+		"category": "Receipts",
+		"unavailableReason": "Needs refund data",
+		"description": "Lists receipt collections and payment totals grouped by personnel.",
+		"legacyName": "Daily Receipts - Personnel Ledger Report",
+		"plan": {
+			"shows": "Same as the station report but grouped by receiver (the clerk who took the money). Used to balance each employee's collections.",
+			"needs": [
+				"refunds"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/daily-personnel-receipts/: run it with POST /reports/daily-personnel-receipts/debug and list what is left with `grep -rn TODO back/src/reports/daily-personnel-receipts`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Reuse the daily-station-receipts query with r.ReceiverName filter/grouping (ORDER BY ReceiverName, ReceiptNumber).",
+				"Legacy date mode uses only the From date for a single receiver (receiptdate = From); item-ID mode filters receipts having items in the ID range.",
+				"Same cash formula with refund = 0 until refunds is closed.",
+				"Same layout ADRLedgerDailyStationReceipts.Designer.vb with the group label 'Personnel'."
+			],
+			"effort": "S",
+			"notes": "Quick win, same caveat as daily-station-receipts. Build both from one module."
+		}
+	},
+	{
+		"id": "index-work-audit",
+		"title": "Index Audit Report",
+		"category": "Indexing",
+		"unavailableReason": "Needs indexing workflow data",
+		"description": "Shows documents with indexer, rekeyer, reviewer and field-change audit details.",
+		"legacyName": "Index Audit Report",
+		"plan": {
+			"shows": "Per document indexed in a date range: who indexed, who re-keyed and who reviewed it, followed by the field-level change audit for each document. Used by indexing supervisors for quality control.",
+			"needs": [
+				"indexing-history"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/index-work-audit/: run it with POST /reports/index-work-audit/debug and list what is left with `grep -rn TODO back/src/reports/index-work-audit`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"For NXT-era work, derive roles from LandRecordAudits a JOIN Users u ON u.Id = a.UserId: indexer = latest a with NewStatus = 1 (Indexed), rekeyer = NewStatus = 2 (ReKeyed), reviewer = NewStatus = 3 (Reviewed); date filter on the Indexed audit's CreatedAt (legacy: IndexingWork.StartTime, WorkType 10).",
+				"Change audit: LandRecordAudits child rows (LandRecordAuditParties, LandRecordAuditDescriptions, LandRecordAuditRefs, DescriptionChanges) per document instead of legacy IndexAudit rows.",
+				"Close indexing-history only for migrated history: legacy IndexingWork (DocNo, UserID, WorkType 10/20/30, StartTime) and IndexAudit rows were not migrated.",
+				"Order by date, doc no; reproduce ADRIndexWorkAuditReport.Designer.vb (work rows + audit subreport)."
+			],
+			"effort": "M",
+			"notes": "Quick win for documents indexed in NXT using LandRecordAudits status transitions. The change-audit section will not look like legacy's per-field rows; agree a format (before/after per changed party/description) with the indexing supervisor."
+		}
+	},
+	{
+		"id": "ledger-fee-distribution",
+		"title": "Ledger - Fee Distribution",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Displays fee distribution labels and amounts for the chosen period or transaction range.",
+		"legacyName": "Ledger - Fee Distribution",
+		"plan": {
+			"shows": "One-page summary of how the money received in a period splits across fee buckets (state, county, automation, transfer tax...). Used by finance to post revenue.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-fee-distribution/: run it with POST /reports/ledger-fee-distribution/debug and list what is left with `grep -rn TODO back/src/reports/ledger-fee-distribution`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 16 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' dates OR, in 'By Transaction ID' mode, raw legacy receipt-item ID text in the same two parameters; read the procedure to see how it tells them apart. Legacy ReceiptItemIDs do not equal NXT RcvReceiptItems.Id, so ID-range mode needs a mapping or must be dropped (ask the business).",
+				"Layout ADRLedgerFeeDistribution binds only two fields, Labels and Values, so the procedure returns label/amount rows; rendered through CCSExecuteReport, not the generic grid.",
+				"Rebuild each label as a SUM over NXT RcvReceiptItems fee columns (XferStamps, LandTransferFee, StateTreasurerAmount, CountyReceipts, AutomationFund, PensionFund, DcrFee, FloodplainMappingFee, StateGeneralFund, SpecialFee, LineTotal...) JOIN RcvReceipts on ReceiptDate; payment-type lines from RcvReceiptPayments.Discriminator.",
+				"Compare totals against the legacy report for the same Gaston date range before release."
+			],
+			"effort": "M",
+			"notes": "If the procedure includes vital-record or marriage fee buckets those need gap vital-fees / nc-marriage-items; confirm after export. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "land-instrument-details",
+		"title": "Ledger - Land Instrument Details",
+		"category": "Land Records",
+		"unavailableReason": "Needs party status fields",
+		"description": "Lists dated land instruments with the first named parties, book and page, description, and amount.",
+		"legacyName": "Ledger - Land Instrument Details",
+		"plan": {
+			"shows": "Land instruments dated in a range that have an Amount in additional index data: doc no, first grantor, first grantee (with status), date, book/page, kind, description and amount, with a total amount.",
+			"needs": [
+				"party-annotations"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/land-instrument-details/: run it with POST /reports/land-instrument-details/debug and list what is left with `grep -rn TODO back/src/reports/land-instrument-details`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Query: LandRecords lr JOIN LandRecordAdditionalIndexData aid ON aid.LandRecordId = lr.Id WHERE lr.Date in range AND TRIM(aid.Amount) <> '' ORDER BY lr.DocNo (legacy only prints rows with a non-blank Amount).",
+				"First grantor/grantee: LandRecordPartyPairs with the lowest DisplayOrder (or first active LandRecordParties per Type by Seq); append ' \\' + p.Status when present.",
+				"Amount is varchar(30) in NXT: CAST to DECIMAL for the total; columns lr.Book, lr.Page, lr.Kind, lr.Desc.",
+				"Reproduce ADRLandInstrumentDetailReport.Designer.vb."
+			],
+			"effort": "S",
+			"notes": "Quick win for NXT-indexed records (status from LandRecordParties.Status; same migration caveat as deedofconveyance). Legacy 'first party' = IsOrFirstParty/IsEeFirstParty flags; NXT equivalent is party order, verify it matches for migrated records. Station/receiver params are set by the screen but unused by the query."
+		}
+	},
+	{
+		"id": "receipt-ach",
+		"title": "Daily ACH Report",
+		"category": "Payments",
+		"unavailableReason": "Needs item void data",
+		"description": "Lists ACH amounts and vendors by receipt-item row, with daily, vendor and report totals.",
+		"legacyName": "Daily ACH Report",
+		"plan": {
+			"shows": "Daily ACH (eRecording vendor) collections: per receipt the date, receipt number, vendor and ACH amount, with daily totals, per-vendor daily totals and report totals. Used to reconcile ACH deposits from Simplifile/CSC/ePN against the bank.",
+			"needs": [],
+			"procedures": [],
+			"buildPlan": [
+				"Query: RcvReceipts r JOIN RcvReceiptPayments p ON p.RcvReceiptId = r.Id AND p.Discriminator = 'AchPayment' JOIN RcvACHVendors v ON v.Id = p.RcvACHVendorId WHERE r.ReceiptDate in range [+ receiver, station suffix, DepartmentId, LocationId] AND p.Amount > 0.",
+				"One row per receipt: date (first row of a day only), r.ReceiptNumber, v.Name, SUM(p.Amount); ORDER BY r.ReceiptDate, r.ReceiptNumber.",
+				"Daily total + per-vendor daily totals after each day, report total + per-vendor report totals at the end (addPartnerDayTotals in CLedgerACHReport.vb).",
+				"Reproduce ADRACHTransferSummaryReport.Designer.vb (summary columns only)."
+			],
+			"effort": "S",
+			"notes": "Quick win; item-void removed from needs: legacy never filters void items here, it only sorts by IsVoid. Legacy bug: this branch emits one row per receipt ITEM and adds the full receipt ACH amount each time, overstating multi-item receipts; build one row per receipt and tell the business totals will differ from legacy for those receipts."
+		}
+	},
+	{
+		"id": "search-results-print",
+		"title": "Search Results Printout",
+		"category": "Utilities",
+		"unavailableReason": "Not a report (search printout)",
+		"description": "Prints rows from an existing search result set.",
+		"plan": {
+			"shows": "Not a report: a print of whatever rows a search screen currently shows. No legacy menu dispatch reaches it.",
+			"needs": [
+				"not-a-report"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/search-results-print/: run it with POST /reports/search-results-print/debug and list what is left with `grep -rn TODO back/src/reports/search-results-print`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Remove from the reports catalog.",
+				"If users want to print search results, add print/export to the NXT search screens (client-side), not to the reports service."
+			],
+			"effort": "S",
+			"notes": "Only referenced from commented-out code and frmVitalSearch; working legacy search printouts use search-specific layouts such as ADRVRSearch."
+		}
+	},
+	{
+		"id": "ach-transfer-summary",
+		"title": "ACH Transfer Details By Vendor Report",
+		"category": "Payments",
+		"unavailableReason": "Needs item void data",
+		"description": "Lists ACH receipts and instrument details ordered by vendor, with vendor and report totals.",
+		"legacyName": "ACH Transfer Details By Vendor Report",
+		"plan": {
+			"shows": "ACH transfer details sorted by vendor: per ACH receipt the date, receipt number, vendor, amount, payer, address line 1 and each instrument's code, book, page and time, with daily, per-vendor and report totals. Used to match vendor batch statements to recorded documents.",
+			"needs": [],
+			"procedures": [],
+			"buildPlan": [
+				"Query: RcvReceipts r JOIN RcvReceiptPayments p ON p.RcvReceiptId = r.Id AND p.Discriminator = 'AchPayment' JOIN RcvACHVendors v ON v.Id = p.RcvACHVendorId JOIN RcvReceiptItems ri ON ri.RcvReceiptId = r.Id LEFT JOIN DocTypes dt ON dt.Code = ri.ReceivingCode, filters as receipt-ach.",
+				"ORDER BY v.Name, r.ReceiptDate, r.ReceiptNumber, ri.Id; first item row of a receipt carries receipt number, vendor, amount, r.From, r.Line1; following rows only code (dt.Code), ri.Book, ri.Page, time (ri.CreatedAt).",
+				"Count each receipt's ACH amount once in daily, vendor and report totals (dctSeendReceipts logic in CLedgerACHReport.vb).",
+				"Reproduce ADRACHTransferSummaryReport.Designer.vb with the title 'ACH Transfer Details by Vendor Report'."
+			],
+			"effort": "S",
+			"notes": "Quick win; item-void removed from needs (legacy only sorts by IsVoid, it never hides voided items). Item time: ri.CreatedAt is the NXT write time; for migrated items it may be the migration time unless the migration preserved legacy RTime."
+		}
+	},
+	{
+		"id": "ach-transfer-details",
+		"title": "ACH Transfer Details Report",
+		"category": "Payments",
+		"unavailableReason": "Needs item void data",
+		"description": "Lists ACH receipts and instrument details in receipt-date order, with vendor and report totals.",
+		"legacyName": "ACH Transfer Details Report",
+		"plan": {
+			"shows": "Same as the by-vendor report but in receipt-date order. Used for day-by-day ACH reconciliation with instrument detail.",
+			"needs": [],
+			"procedures": [],
+			"buildPlan": [
+				"Same query as ach-transfer-summary with ORDER BY r.ReceiptDate, r.ReceiptNumber, ri.Id (no vendor-first sort).",
+				"Same once-per-receipt totals and per-vendor daily/report totals.",
+				"Same layout with the title 'ACH Transfer Detail Report'."
+			],
+			"effort": "S",
+			"notes": "Quick win; build together with ach-transfer-summary (one module, sort flag)."
+		}
+	},
+	{
+		"id": "deposit-report",
+		"title": "Deposit Report",
+		"category": "Payments",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Displays the configured deposit report for the selected date or transaction range and receiver.",
+		"legacyName": "Deposit Report",
+		"plan": {
+			"shows": "Deposit summary for a period (optionally one receiver) that the office uses to prepare the bank deposit.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/deposit-report/: run it with POST /reports/deposit-report/debug and list what is left with `grep -rn TODO back/src/reports/deposit-report`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.DepositReport in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 23 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' dates OR, in 'By Transaction ID' mode, raw legacy receipt-item ID text in the same two parameters; read the procedure to see how it tells them apart. Legacy ReceiptItemIDs do not equal NXT RcvReceiptItems.Id, so ID-range mode needs a mapping or must be dropped (ask the business). Third parameter inReceiver = receiver name or '' for all.",
+				"Expected source: RcvReceipts (ReceiptDate, ReceiverName, ChangeDue) JOIN RcvReceiptPayments grouped by Discriminator (CashPayment, CheckPayment, AchPayment, CardPayment, EscrowPayment); check numbers from CheckPayment.CheckNumber.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Orange County swaps this for catalog ID 36 (deposit-report-orange); every other county, including Gaston, runs ID 23. If the procedure nets out legacy RcvReceipt.Refund, gap refunds also applies. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "daily-cashdrawer-receipts",
+		"title": "Daily Receipts - Cash Drawer Ledger Report",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists receipt collections and payment totals grouped by configured cash drawers.",
+		"legacyName": "Daily Receipts - Cash Drawer Ledger Report",
+		"plan": {
+			"shows": "Receipts for one day grouped by cash drawer, with check/cash/ACH/pay-account/escrow amounts per receipt and drawer totals, used to balance each drawer.",
+			"needs": [
+				"legacy-procedures",
+				"cash-drawers",
+				"refunds"
+			],
+			"procedures": [
+				"IsCashDrawerByUsername"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/daily-cashdrawer-receipts/: run it with POST /reports/daily-cashdrawer-receipts/debug and list what is left with `grep -rn TODO back/src/reports/daily-cashdrawer-receipts`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Export IsCashDrawerByUsername (param inWSUserName); it only decides whether drawers are assigned by user (CCSCashDrawerUserAssignment) or by workstation (CCSCashDrawerStationAssignment, CashDrawerEnumValue=1). Close gap cash-drawers so NXT has drawer↔user/station assignments.",
+				"Port the receipt query in CLedgerDailyReceiptsReport.getItems: receipts for one date (the screen passes the From field as both From and To) or a receipt-item ID range, LEFT JOIN checks for a check count; legacy station = 3 chars after '-' in ReceiptNumber.",
+				"NXT: RcvReceipts (ReceiptNumber, ReceiptDate, ReceiverName, From, DepartmentId, LocationId) + RcvReceiptPayments by Discriminator; check count = COUNT of CheckPayment rows.",
+				"Layout ADRLedgerDailyStationReceipts binds Workstation, EntryTime, ReceiptNumber, CustomerName, NumberOfChecks, CheckAmount, CashAmount, ACHAmount, PayAccountAmount, EscrowAccountAmount plus *Total fields; reuse it for the station/personnel variants.",
+				"Cash amount in legacy is net of refund (gap refunds); until then document the difference."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "fee-distribution-summary",
+		"title": "Fee Distribution Summary Report",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Summary of collected fees by distribution fund for a date or receipt-number range (titled 'Daily Pay In - Recorder' in OH).",
+		"legacyName": "Fee Distribution Summary Report",
+		"plan": {
+			"shows": "Summary of fees distributed to each fund for a date or transaction range.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/fee-distribution-summary/: run it with POST /reports/fee-distribution-summary/debug and list what is left with `grep -rn TODO back/src/reports/fee-distribution-summary`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.FeeDistributionSummary in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 25 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' dates OR, in 'By Transaction ID' mode, raw legacy receipt-item ID text in the same two parameters; read the procedure to see how it tells them apart. Legacy ReceiptItemIDs do not equal NXT RcvReceiptItems.Id, so ID-range mode needs a mapping or must be dropped (ask the business).",
+				"Expected NXT source: RcvReceiptItems fee columns JOIN RcvReceipts (ReceiptDate), possibly split by payment via RcvReceiptPaymentItems (Amount, ReversedAmount).",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-quick-summary",
+		"title": "Ledger Quick Summary Report",
+		"category": "Ledger",
+		"unavailableReason": "Needs vital records fee data",
+		"description": "Per book/day count and line total by doc type with up to 4 fee columns, plus fee-type and payment-type (cash/check/ACH/card/escrow/overpayment) totals.",
+		"legacyName": "Ledger Quick Summary Report",
+		"plan": {
+			"shows": "NC quick ledger: per book category and day, count and line total by instrument code with up to four fee columns (excise tax, land transfer fee, state treasurer, county share = county receipts + automation + pension), plus fee-type and payment-type totals. Used daily by NC finance staff.",
+			"needs": [
+				"vital-fees",
+				"doctype-recvcode",
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetLedgerQuickSummaryRollupReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-quick-summary/: run it with POST /reports/ledger-quick-summary/debug and list what is left with `grep -rn TODO back/src/reports/ledger-quick-summary`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Default (inline) path, NC: land records -> SUM(ri.XferStamps), SUM(ri.LandTransferFee), SUM(ri.StateTreasurerAmount), SUM(ri.CountyReceipts + ri.AutomationFund + ri.PensionFund); no-book -> SUM(ri.CountyReceipts + ri.AutomationFund + ri.PensionFund); escrow credit -> SUM(ri.LineTotal) for AccountTransactions.EscrowCreditReceiptItemId items. SC: DocumentTaxState/DocumentTaxLocal need state-fees.",
+				"All on RcvReceiptItems ri JOIN RcvReceipts r JOIN DocTypes dt ON dt.Code = ri.ReceivingCode JOIN BookTypes bt ON bt.Id = dt.BookTypeId, GROUP BY DATE(r.ReceiptDate), dt.Code; select bt.IndexCategory, bt.BookName, dt.InstrType, COUNT(*), SUM(ri.LineTotal).",
+				"Close vital-fees for the vital-records (VitalRecordsReceipts) and NC marriage (NCCTF, DVCF) rows.",
+				"Payment-type totals (cash/check/ACH/card/escrow/overpayment) from RcvReceiptPayments by Discriminator; reproduce ADRLedgerQuickSummaryReport.vb ordered by book, date, code.",
+				"If the county has UseNewQuickSummaryRollupFormat enabled, legacy instead calls GetLedgerQuickSummaryRollupReport (date range only); port that procedure under legacy-procedures."
+			],
+			"effort": "M",
+			"notes": "Quick win for NC: land-records + no-book + escrow-credit rows and payment totals; omit vital-records and marriage rows and say so. Check the county's UseNewQuickSummaryRollupFormat flag: if on, the user-visible layout comes from the procedure, not this path. doctype-recvcode only affects migrated items whose ReceivingCode differs from DocTypes.Code."
+		}
+	},
+	{
+		"id": "ledger-quick-summary-rollup",
+		"title": "Ledger Quick Summary Report - Rollup",
+		"category": "Ledger",
+		"unavailableReason": "Needs vital records fee data",
+		"description": "Same as Ledger Quick Summary but rolled up per book/doc type across the whole range (no per-day breakdown).",
+		"legacyName": "Ledger Quick Summary Report - Rollup",
+		"plan": {
+			"shows": "Ledger Quick Summary rolled up per book/instrument code across the whole range (no per-day rows). Used for monthly NC fund reporting.",
+			"needs": [
+				"vital-fees",
+				"doctype-recvcode",
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetLedgerQuickSummaryRollupReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-quick-summary-rollup/: run it with POST /reports/ledger-quick-summary-rollup/debug and list what is left with `grep -rn TODO back/src/reports/ledger-quick-summary-rollup`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Build ledger-quick-summary first; this is the same queries with GROUP BY dt.Code only, ORDER BY book, code.",
+				"Close vital-fees for vital and marriage rows.",
+				"Port GetLedgerQuickSummaryRollupReport only if the county uses UseNewQuickSummaryRollupFormat.",
+				"Same layout ADRLedgerQuickSummaryReport.vb without the date column."
+			],
+			"effort": "S",
+			"notes": "Same NC quick win as ledger-quick-summary."
+		}
+	},
+	{
+		"id": "ledger-index-rekey-diff",
+		"title": "Index Rekey Differences Report",
+		"category": "Indexing",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists differences between first-key and rekey (verification) index entries for documents in a date range.",
+		"legacyName": "Index Rekey Differences Report",
+		"plan": {
+			"shows": "Lists documents where the second (rekey) indexing pass differs from the first indexing pass, so a supervisor can see quality issues.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"indexing-history"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-index-rekey-diff/: run it with POST /reports/ledger-index-rekey-diff/debug and list what is left with `grep -rn TODO back/src/reports/ledger-index-rekey-diff`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 28 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Params: FromDate, ToDate ('yyyy/mm/dd') and inDocNo = '' (empty means all documents in range).",
+				"Legacy data: IndexRekey, IndexUnverified and rekeyaudit / IndexRekeyRecon (NXT's legacy-sync context maps them as IndexRekeyLegacy, IndexRekeyReconLegacy, RekeyAuditLegacy). The similar frmRekey report (ADRRekeyDiffs) shows DocNo, Code, Kind, Book, Page, Date, Grantor/Grantee with givens, RefKind/RefBook/RefPage.",
+				"NXT keeps both passes in LandRecordParties (OriginParty, IsCreatedInIndexAndRekey, IsReconciled, IsAccepted) and flags LandRecords.HadReconciliationDifferences; per-pass user/time needs gap indexing-history.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-document-flow",
+		"title": "Document Flow Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Matrix of document counts by received/return method and workflow stage for a date range (requires Document Return Tracking).",
+		"legacyName": "Document Flow Report",
+		"plan": {
+			"shows": "Matrix showing how many documents reached each workflow stage (received, indexed, rekeyed, reviewed, returned...) per period, used to monitor backlog.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"doc-return-info"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-document-flow/: run it with POST /reports/ledger-document-flow/debug and list what is left with `grep -rn TODO back/src/reports/ledger-document-flow`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 29 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column. The procedure returns several result sets.",
+				"Post-processing is CCSControls ReportDataManipulation.DataFlowReport(ds, catalog labels) — closed-source DLL in LegacyWorkstation bin; decompile it (ILSpy) to get the pivot. Output grid Col1..ColN: Col1 1.25in right-aligned row label, other columns 0.65in centered, a blank catalog label means a 0.1in spacer column.",
+				"Legacy stage data: rcvreceiptitem IsIndexed/IsRekeyed/IsReviewed/IsQced/IsVerified + RDate and RcvDocReturnInfo.ProcessedDate. NXT: LandRecords.Status and LandRecordAudits (NewStatus, CreatedAt) for stage dates; return dates need gap doc-return-info."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-receipt-audit",
+		"title": "Receipt Audit Report",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Field-level audit trail of receipt edits (who/when/what changed) for a date range.",
+		"legacyName": "Receipt Audit Report",
+		"plan": {
+			"shows": "Lists every change made to receipts after they were saved (field, old value, new value, who, when, why), grouped by receipt; an internal-control report.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"receipt-audit-fields"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-receipt-audit/: run it with POST /reports/ledger-receipt-audit/debug and list what is left with `grep -rn TODO back/src/reports/ledger-receipt-audit`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 30 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Params: FromDate, ToDate ('yyyy/mm/dd'). Screen picks ID 30 normally, 53 if the workstation has a department, 54 if feature RequireLedgerWitness is on.",
+				"Post-processing ReportDataManipulation.AddSpacingReceiptAuditReport(dt, \"ReceiptNumber\", \"NORMAL\") inserts blank separator rows when ReceiptNumber changes; replicate as group spacing.",
+				"Legacy source is field-level RcvAudit rows written by CDALReceipt.vb. NXT RcvReceiptAudits stores grouped JSON (HeaderChangesJson, ItemChangesJson, PaymentChangesJson, AddressChangesJson) with UserName, Station, Reason, CreatedAt; flatten the JSON into field/old/new rows (gap receipt-audit-fields), including migrated legacy rows.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "erecording-activity",
+		"title": "ERecording Activity Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists eRecording submissions/packages and their activity for a date or id range.",
+		"legacyName": "ERecording Activity Report",
+		"plan": {
+			"shows": "Lists eRecording packages/documents received and receipted in a period (submitter, documents, fees), followed automatically by the totals report.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"erecording-activity"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/erecording-activity/: run it with POST /reports/erecording-activity/debug and list what is left with `grep -rn TODO back/src/reports/erecording-activity`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 31 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Params: FromDate 'yyyy-mm-dd 00:00:00' and ToDate 'yyyy-mm-dd 00:00:00' (note: end is midnight of the To day, check how the procedure treats it) or receipt-item ID text in the same params. After printing, the screen runs report 33 (erecording-activity-totals).",
+				"ReportDataManipulation.UpdateERecActivityReport(dt) is called but its result is discarded; the raw procedure rows are printed in the generic grid.",
+				"Legacy link table RCVeRecordingReceipt(ReceiptID, PackageID) ties receipts to eRecording packages. In NXT, receipts carry RcvReceiptOrigination.Name = 'eRecording'; package detail is in the eRecording DB (CCSERecordingInternal context: Packages ReceivedTime/ReviewedTime/ReviewStatus/Submitter/Filer, Documents DocNo/Kind/RecordingFeeAmount/LandTransferTax/ReceiptNumber). Gap erecording-activity decides the join.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ach-distribution",
+		"title": "ACH Distribution",
+		"category": "Payments",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Fee distribution breakdown for receipts paid by ACH in a date or receipt-number range.",
+		"legacyName": "ACH Distribution",
+		"plan": {
+			"shows": "Breaks down ACH payments (mostly eRecording vendors) by vendor and by the fees they paid for.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ach-distribution/: run it with POST /reports/ach-distribution/debug and list what is left with `grep -rn TODO back/src/reports/ach-distribution`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.ACHDistribution in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 32 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' dates OR, in 'By Transaction ID' mode, raw legacy receipt-item ID text in the same two parameters; read the procedure to see how it tells them apart. Legacy ReceiptItemIDs do not equal NXT RcvReceiptItems.Id, so ID-range mode needs a mapping or must be dropped (ask the business).",
+				"NXT: RcvReceiptPayments WHERE Discriminator='AchPayment' JOIN RcvACHVendors (Name) JOIN RcvReceiptPaymentItems (Amount, ReversedAmount, IsReturned) JOIN RcvReceiptItems fee columns, JOIN RcvReceipts for ReceiptDate.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "If the procedure filters ri.IsVoid=0, gap item-void also applies (NXT items have no void flag). Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "erecording-activity-totals",
+		"title": "ERecording Activity Report Totals",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Totals companion to the ERecording Activity Report (no own menu entry; runs automatically after report 31).",
+		"legacyName": "ERecording Activity Report Totals",
+		"plan": {
+			"shows": "Totals page for the eRecording activity report (counts and fees per submitter/day); printed right after erecording-activity.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"erecording-activity"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/erecording-activity-totals/: run it with POST /reports/erecording-activity-totals/debug and list what is left with `grep -rn TODO back/src/reports/erecording-activity-totals`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 33 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Same parameters as report 31 (datetime strings or receipt-item IDs); its menu entry is commented out, it is only chained from report 31.",
+				"Build it as a totals section of erecording-activity using the same NXT source once gap erecording-activity is closed.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "doctypes",
+		"title": "Document Types Listing",
+		"category": "Utilities",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Printable list of configured document types, optionally including decommissioned ones.",
+		"plan": {
+			"shows": "Printable list of document types (code, instrument type, book, category) from Book Manager, optionally including decommissioned ones.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/doctypes/: run it with POST /reports/doctypes/debug and list what is left with `grep -rn TODO back/src/reports/doctypes`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 34 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Only param: blnIncludeDecommissioned = '0' or '1' (Book Manager > Print, unchecked 'Exclude decommissioned' sends 1).",
+				"NXT: DocTypes (Code, InstrType, IndexCategory, IsErecordable, AdditionalDataFields, RecvDecommissioned) JOIN BookTypes (BookName) on BookTypeId; filter RecvDecommissioned when the flag is 0.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "If the procedure prints DocTypes.RecvCode, that column is missing in NXT (gap doctype-recvcode). Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-receipt-void",
+		"title": "Voided Receipt Item Report",
+		"category": "Receipts",
+		"unavailableReason": "Needs void data",
+		"description": "Lists receipt items voided within a date range.",
+		"legacyName": "Voided Receipt Item Report",
+		"plan": {
+			"shows": "Lists receipt items that were voided in a period (who, when, amount), an internal-control report.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"item-void"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-receipt-void/: run it with POST /reports/ledger-receipt-void/debug and list what is left with `grep -rn TODO back/src/reports/ledger-receipt-void`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.ReceiptVoid in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 35 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Legacy source: rcvreceiptitem.IsVoid / VoidedDate / VoidedBy joined to rcvreceipt. NXT RcvReceiptItems has no void columns; close gap item-void, then filter on the new void flag and VoidedDate.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "deposit-report-orange",
+		"title": "Deposit Report - Orange County",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Orange County variant of the Deposit Report (bank deposit totals by date/receipt range and receiver). (Orange)",
+		"legacyName": "Deposit Report",
+		"plan": {
+			"shows": "Orange County's version of the deposit report.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/deposit-report-orange/: run it with POST /reports/deposit-report-orange/debug and list what is left with `grep -rn TODO back/src/reports/deposit-report-orange`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 36 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Params FromDate, ToDate (dates or receipt-item IDs) and inReceiver, same as deposit-report.",
+				"Build as a variant of deposit-report on RcvReceipts + RcvReceiptPayments."
+			],
+			"effort": "M",
+			"notes": "Orange-only: chosen automatically when County name = 'Orange'. Not used by Gaston, NC; skip unless Orange migrates."
+		}
+	},
+	{
+		"id": "munis-report-orange",
+		"title": "Export Deposit Data For Finance",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Exports Orange County deposit data to an Excel/CSV file on the desktop for the MUNIS finance system. (Orange)",
+		"legacyName": "Export Deposit Data For Finance",
+		"plan": {
+			"shows": "Exports deposit data for a date range to an Excel file for Orange County's MUNIS finance system; not a printed report.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_OrangeMUNISReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/munis-report-orange/: run it with POST /reports/munis-report-orange/debug and list what is left with `grep -rn TODO back/src/reports/munis-report-orange`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export Get_OrangeMUNISReport (params FromDate, ToDate 'yyyy/mm/dd'); the name is hard-coded, not from the catalog.",
+				"Legacy writes the raw result table to Desktop\\RODDeposit<yyyymmdd>.xls (CSV fallback); in the reports project offer it as a CSV/XLSX download with the same columns.",
+				"Re-point the query to RcvReceipts/RcvReceiptItems/RcvReceiptPayments."
+			],
+			"effort": "S",
+			"notes": "Orange-only (LedgerReportsEnabled.OrangeMUNIS). Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "supplemental-summary",
+		"title": "Ledger Supplemental Summary Report",
+		"category": "Ledger",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Supplemental ledger summary of collections for a date range.",
+		"legacyName": "Ledger Supplemental Summary Report",
+		"plan": {
+			"shows": "Supplemental summary to the ledger summary for a date range.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_LedgerSupplementalReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/supplemental-summary/: run it with POST /reports/supplemental-summary/debug and list what is left with `grep -rn TODO back/src/reports/supplemental-summary`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.SupplementalSummary in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_LedgerSupplementalReport on the legacy DB. The screen actually calls the catalog SPName for report ID 38 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Map the procedure's tables to NXT (rcvreceipt→RcvReceipts, rcvreceiptitem+rcvlandrecordsreceiptitem+rcvnobookreceiptitem→RcvReceiptItems) and list any column without an NXT home as a new gap.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "refund-report",
+		"title": "Refund Report",
+		"category": "Payments",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists receipts with refunds: receipt number, send-to name, address, refund amount, payment type and receipt total.",
+		"legacyName": "Refund Report",
+		"plan": {
+			"shows": "Lists receipts where money was refunded to the customer: who to send the refund to, address, amount, payment type and receipt total.",
+			"needs": [
+				"legacy-procedures",
+				"refunds"
+			],
+			"procedures": [
+				"GetLedgerRefundReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/refund-report/: run it with POST /reports/refund-report/debug and list what is left with `grep -rn TODO back/src/reports/refund-report`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export GetLedgerRefundReport; only FromDate/ToDate ('yyyy/mm/dd') are passed, the screen's receipt range/station/receiver are ignored.",
+				"Procedure must return ReceiptNumber, RefundName, refundAddress, Refund, paymenttype, ReceiptTotal; CLedgerRefundReport maps them to layout ADRRefundReport fields ReceiptNumber, SendTo, Address, RefundAmount (currency), PaymentType, ReceiptTotal.",
+				"Legacy source: rcvreceipt.Refund and rcvrefundaddresses (ReceiptID, Addr1-4), written by CDALReceipt. NXT RcvReceipt.Refund is a NotMapped constant 0; close gap refunds first."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "user-workflow",
+		"title": "User Workflow Statistics",
+		"category": "Indexing",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Per-user counts of workflow activity (receipting/indexing/verification work) for a date range.",
+		"legacyName": "User Workflow Statistics",
+		"plan": {
+			"shows": "Per-user productivity: how many documents each staff member receipted, indexed, rekeyed and reviewed in a period, and time spent.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"indexing-history"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/user-workflow/: run it with POST /reports/user-workflow/debug and list what is left with `grep -rn TODO back/src/reports/user-workflow`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 40 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Legacy sources: IndexingWork(UserID, DocNo, StartTime, Duration, WorkType 1=cashiering/eRecording, 10=index, 20=rekey, 30=review) and DocWorkflowUser(DocNo, UserName) written at receipting.",
+				"NXT candidates: EditionTracksTime (UserId, LandRecordId, LandRecordStatus, CreatedAt/UpdatedAt) and LandRecordAudits (UserId, OldStatus→NewStatus, ProcessStartedAt/FinishedAt); receipting user = RcvReceipts.ReceiverName. Gap indexing-history decides which is authoritative and migrates IndexingWork.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "credit-card-activity",
+		"title": "Credit Card Activity",
+		"category": "Payments",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists credit card transactions per receipt with transaction date, bank transfer reference and amount, with daily and report totals.",
+		"legacyName": "Credit Card Activity",
+		"plan": {
+			"shows": "Card payments per processing day with transaction date and bank transfer reference, daily totals and report total; used to reconcile with the card processor deposit.",
+			"needs": [
+				"legacy-procedures",
+				"card-processor"
+			],
+			"procedures": [
+				"Get_CreditCardReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/credit-card-activity/: run it with POST /reports/credit-card-activity/debug and list what is left with `grep -rn TODO back/src/reports/credit-card-activity`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export Get_CreditCardReport (params FromDate, ToDate 'yyyy/mm/dd', InStationID, InReceiverName).",
+				"Procedure returns ReceiptNumber, Origin, ProcessDate, `Transaction Date`, `Bank Transfer Reference`, Amount; CLedgerCreditCardReport sorts by ProcessDate and inserts a daily total row per ProcessDate plus a report total (layout ADRLedgerCreditCards).",
+				"Legacy source: CCSCreditCardRecords (processor log, linked by ReceiptId/CCS_Guid in CDALReceipt). NXT CardPayments only has Acct, Amount, CreatedAt; close gap card-processor for ProcessDate/TransactionDate/BankTransferReference.",
+				"Origin = RcvReceiptOriginations.Name via RcvReceipts.RcvReceiptOriginationId."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "recorded-pages",
+		"title": "Recorded Pages Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Counts of recorded documents and pages for a date range.",
+		"legacyName": "Recorded Pages Report",
+		"plan": {
+			"shows": "Counts documents and pages recorded in a period (typically per book/document type) for workload and statistics.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_RecordedDocPagesReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/recorded-pages/: run it with POST /reports/recorded-pages/debug and list what is left with `grep -rn TODO back/src/reports/recorded-pages`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.RecordedPagesReport in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_RecordedDocPagesReport on the legacy DB. The screen actually calls the catalog SPName for report ID 42 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: LandRecords (Date, NumberPages, Kind, DocTypeId→DocTypes→BookTypes.BookName) or RcvReceiptItems (PageCount, RiderPageCount, DocType) JOIN RcvReceipts.ReceiptDate — pick whichever the procedure uses.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "distrubution-by-pay-type",
+		"title": "Distribution By Pay Type Report",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Fee distribution totals broken out by payment type (cash, check, card, ACH, escrow) for a date range.",
+		"legacyName": "Distribution By Pay Type Report",
+		"plan": {
+			"shows": "Splits each fee bucket by how it was paid (cash, check, ACH, card, escrow) for a date range; used for accounting distribution.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_DistributionbyPayTypeReport",
+				"Get_DistributionbyPayTypeReportNew"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/distrubution-by-pay-type/: run it with POST /reports/distrubution-by-pay-type/debug and list what is left with `grep -rn TODO back/src/reports/distrubution-by-pay-type`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.DistributionByPayType in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_DistributionbyPayTypeReport on the legacy DB. The screen actually calls the catalog SPName for report ID 43 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures). Harnett's code hint is Get_DistributionbyPayTypeReportNew; Gaston should use whichever its catalog row names.",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceiptPaymentItems (Amount, ReversedAmount) links each payment to the items it paid; JOIN RcvReceiptPayments.Discriminator for pay type and RcvReceiptItems fee columns; prorate fees by PaymentItem.Amount / item LineTotal if the procedure does.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Migrated legacy receipts need RcvReceiptPaymentItems populated for the allocation to work; verify on old dates. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "vital-record-recorded-count",
+		"title": "Recorded Vital Record Counts",
+		"category": "Vital Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Counts of vital records (births, deaths, marriages, etc.) recorded in a date range.",
+		"legacyName": "Recorded Vital Record Counts",
+		"plan": {
+			"shows": "Counts of vital records (births, deaths, marriages, military discharges) recorded in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetVitalCountReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/vital-record-recorded-count/: run it with POST /reports/vital-record-recorded-count/debug and list what is left with `grep -rn TODO back/src/reports/vital-record-recorded-count`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.VitalRecordCount in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetVitalCountReport on the legacy DB. The screen actually calls the catalog SPName for report ID 44 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Legacy source: VitalRecordRecorded (VitalType, RecordedDate, Number_Pages, IsVoid...) written by CDALVitalRecords.SaveRecordedVitalRecord. NXT: UNION of Births, Deaths, Marriages, Militaries on RecordedDate with NumberPages, excluding IsVoid=1.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "attorney-stamp",
+		"title": "Attorney Stamp Report",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists recorded documents flagged with an attorney stamp in a date range.",
+		"legacyName": "Attorney Stamp Report",
+		"plan": {
+			"shows": "Lists documents recorded with an attorney stamp in a period (NC attorney certification).",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetAttorneyStampReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/attorney-stamp/: run it with POST /reports/attorney-stamp/debug and list what is left with `grep -rn TODO back/src/reports/attorney-stamp`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.AttorneyStamp in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetAttorneyStampReport on the legacy DB. The screen actually calls the catalog SPName for report ID 45 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceiptItems WHERE AttorneyStamp = 1 JOIN RcvReceipts (ReceiptNumber, ReceiptDate, From); DocNo, DocType, Book, Page from the item, parties from LandRecords via LandRecordId if printed.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "bulk-print-images",
+		"title": "Bulk Print Image List",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists documents queued/processed for bulk image printing in a date range.",
+		"legacyName": "Bulk Print Image List",
+		"plan": {
+			"shows": "Lists document images printed in bulk in a period (what was printed, by whom), for copy-fee and audit purposes.",
+			"needs": [
+				"legacy-procedures",
+				"bulk-print-log"
+			],
+			"procedures": [
+				"GetBulkPrintImageList"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/bulk-print-images/: run it with POST /reports/bulk-print-images/debug and list what is left with `grep -rn TODO back/src/reports/bulk-print-images`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.BulkPrintImagesList in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetBulkPrintImageList on the legacy DB. The screen actually calls the catalog SPName for report ID 46 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"The procedure body names the legacy print-log table (not referenced in the VB source); close gap bulk-print-log so NXT records bulk prints, then query it.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "index-amount",
+		"title": "Additional Index Amount",
+		"category": "Indexing",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists documents with the additional-index 'amount' field (e.g. consideration/loan amount) for a date range.",
+		"legacyName": "Additional Index Amount",
+		"plan": {
+			"shows": "Lists land records with the extra 'amount' captured in additional index data (e.g. consideration) for a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetAdditionalIndexAmountData"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/index-amount/: run it with POST /reports/index-amount/debug and list what is left with `grep -rn TODO back/src/reports/index-amount`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.AdditionalIndexAmount in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetAdditionalIndexAmountData on the legacy DB. The screen actually calls the catalog SPName for report ID 47 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: LandRecordAdditionalIndexData (Amount, Consideration — both strings, CAST to decimal) JOIN LandRecords (DocNo, Date, Kind, Book, Page, Money) on LandRecordId.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "print-urq-check-cover",
+		"title": "Print Check Leader Page",
+		"category": "Receipts",
+		"unavailableReason": "Not a report (cover sheet)",
+		"description": "Prints a fixed QR-code leader page for check batches.",
+		"legacyName": "Print Check Leader Page",
+		"plan": {
+			"shows": "Not a report: prints a fixed QR-code leader page ('CCS Check Leader Page') that check scanners use to separate check batches.",
+			"needs": [
+				"not-a-report"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/print-urq-check-cover/: run it with POST /reports/print-urq-check-cover/debug and list what is left with `grep -rn TODO back/src/reports/print-urq-check-cover`. Its query, logic and layout are ported from the legacy source; the TODOs mark what is still missing in NXT or not yet verified.",
+				"Ask whether NXT's check scanning workflow still needs a batch separator page.",
+				"If yes, generate a static PDF with a QR code encoding the literal text 'CCS Check Leader Page' (portrait, letter) and offer it as a download/print in NXT; no data query.",
+				"Otherwise remove from the catalog."
+			],
+			"effort": "S",
+			"notes": "Legacy creates CheckLeaderPage.png with its QR engine and sends it to the portrait report printer; nothing is read from the database."
+		}
+	},
+	{
+		"id": "automation-copies",
+		"title": "Copies Automation Fund",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Summarizes the automation fund amounts associated with copies in the selected period.",
+		"legacyName": "Copies Automation Fund",
+		"plan": {
+			"shows": "Copies sold in a period and the automation-fund share of those copy fees (NC automation enhancement fund).",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetCopiesAutomationData"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/automation-copies/: run it with POST /reports/automation-copies/debug and list what is left with `grep -rn TODO back/src/reports/automation-copies`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.CopiesAutomation in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetCopiesAutomationData on the legacy DB. The screen actually calls the catalog SPName for report ID 49 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: no-book items = RcvReceiptItems WHERE Book IS NULL AND Page IS NULL, by ReceivingCode, with PageCount, LineTotal, AutomationFund; factors in RcvFeeFactorsNoBooks (RecvCode, AutomationFundFactor). Copy codes list comes from the procedure.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "NC-specific fund, so likely relevant to Gaston. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "count-by-doc-type",
+		"title": "Count by Doc Type",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Counts documents by document type over the selected period.",
+		"legacyName": "Count by Doc Type",
+		"plan": {
+			"shows": "Number of documents recorded per document type in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetCountByDocType"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/count-by-doc-type/: run it with POST /reports/count-by-doc-type/debug and list what is left with `grep -rn TODO back/src/reports/count-by-doc-type`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.CountByDocType in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetCountByDocType on the legacy DB. The screen actually calls the catalog SPName for report ID 50 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceiptItems GROUP BY DocType (JOIN DocTypes.Code for InstrType/BookType) on RcvReceipts.ReceiptDate, or LandRecords GROUP BY DocTypeId on Date — follow the procedure's date field.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "assessor-activity",
+		"title": "Assessor Activity",
+		"category": "Land Records",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows recorded activity for the assessor over the selected period.",
+		"legacyName": "Assessor Activity",
+		"plan": {
+			"shows": "Property transfers recorded in a period with parcel/map info, sent to the tax assessor.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetAssessorActivity"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/assessor-activity/: run it with POST /reports/assessor-activity/debug and list what is left with `grep -rn TODO back/src/reports/assessor-activity`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.AssessorActivity in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetAssessorActivity on the legacy DB. The screen actually calls the catalog SPName for report ID 51 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: LandRecords (DocNo, Date, Kind, Book, Page, Money, DocTypeId) JOIN LandRecordParties (grantor/grantee by Type) LEFT JOIN LandRecordAdditionalIndexData (Parcel, Map, District, Consideration); valuation/transfer tax from RcvReceiptItems (Valuation, XferStamps) via LandRecordId.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "certified-copies",
+		"title": "Certified Copies",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows certified copy activity in the selected period.",
+		"legacyName": "Certified Copies",
+		"plan": {
+			"shows": "Certified copies issued in a period with their fees.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"GetCertifiedCopyData"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/certified-copies/: run it with POST /reports/certified-copies/debug and list what is left with `grep -rn TODO back/src/reports/certified-copies`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.CertifiedCopies in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE GetCertifiedCopyData on the legacy DB. The screen actually calls the catalog SPName for report ID 52 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: no-book RcvReceiptItems (Book IS NULL AND Page IS NULL) filtered to the certified-copy ReceivingCodes named in the procedure, with PageCount, LineTotal, DocType; JOIN RcvReceipts for date/receipt.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "If certified copies of vital records are included, their fees may need gap vital-fees. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-receipt-audit-dept",
+		"title": "Receipt Audit Report - Department",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists receipt changes for the selected department and location.",
+		"legacyName": "Receipt Audit Report",
+		"plan": {
+			"shows": "Receipt audit report restricted to one department/location, for offices that split cashiering by department.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"receipt-audit-fields"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-receipt-audit-dept/: run it with POST /reports/ledger-receipt-audit-dept/debug and list what is left with `grep -rn TODO back/src/reports/ledger-receipt-audit-dept`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 53 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Chosen instead of ID 30 when the workstation has a department. Params FromDate, ToDate, inDeptId, inLocId — the screen sends the dropdown SelectedIndex, not a real ID, so check the procedure's lookup.",
+				"Post-process like ledger-receipt-audit with AddSpacingReceiptAuditReport(dt, \"ReceiptNumber\", \"DEPT\").",
+				"NXT RcvReceipts has DepartmentId/LocationId but there is no Departments/Locations lookup table in NXT; names must come from config or a new table. Audit rows depend on gap receipt-audit-fields."
+			],
+			"effort": "L",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "ledger-receipt-audit-witness",
+		"title": "Receipt Audit Report - Witness",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists receipt changes with the witness recorded for an edit.",
+		"legacyName": "Receipt Audit Report",
+		"plan": {
+			"shows": "Receipt audit report including the witness who approved each change, for offices that require a second person to sign off on edits.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures",
+				"receipt-audit-fields"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/ledger-receipt-audit-witness/: run it with POST /reports/ledger-receipt-audit-witness/debug and list what is left with `grep -rn TODO back/src/reports/ledger-receipt-audit-witness`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 54 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Chosen when feature RequireLedgerWitness is on (overrides department mode). Params FromDate, ToDate.",
+				"Post-process with AddSpacingReceiptAuditReport(dt, \"ReceiptNumber\", \"WITNESS\").",
+				"Legacy RcvAudit.Witness is written per changed field by CDALReceipt; NXT RcvReceiptAudits has no witness field — gap receipt-audit-fields must add it and the NXT edit flow must capture it."
+			],
+			"effort": "L",
+			"notes": "Only matters if Gaston had RequireLedgerWitness enabled; ask. Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "payin-office",
+		"title": "Pay In Office",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows office pay-in amounts for the selected period. (Brown County, OH)",
+		"legacyName": "Pay In Office",
+		"plan": {
+			"shows": "Brown County (OH) pay-in sheet of office (counter) receipts for the county treasurer.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_OHPayInReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/payin-office/: run it with POST /reports/payin-office/debug and list what is left with `grep -rn TODO back/src/reports/payin-office`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_OHPayInReport on the legacy DB. The screen actually calls the catalog SPName for report ID 55 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate ('yyyy/mm/dd'), inType = 'OFFICE'. Title set at runtime to '<COUNTY> COUNTY RECORDER'S OFFICE'.",
+				"NXT: RcvReceipts (origination not eRecording) JOIN RcvReceiptItems fee columns and RcvReceiptPayments.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Brown County, OH only. Not used by Gaston, NC; skip unless an OH county migrates."
+		}
+	},
+	{
+		"id": "payin-erec",
+		"title": "Pay In Erecording",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows eRecording pay-in amounts for the selected period. (Brown County, OH)",
+		"legacyName": "Pay In Erecording",
+		"plan": {
+			"shows": "Brown County (OH) pay-in sheet for eRecording receipts.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_OHPayInReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/payin-erec/: run it with POST /reports/payin-erec/debug and list what is left with `grep -rn TODO back/src/reports/payin-erec`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_OHPayInReport on the legacy DB. The screen actually calls the catalog SPName for report ID 56 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate, inType = 'ERECORDING'. Title '<COUNTY> COUNTY RECORDER'S OFFICE - eRecording'.",
+				"NXT: RcvReceipts WHERE RcvReceiptOrigination.Name = 'eRecording', with AchPayments/RcvACHVendors.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Brown County, OH only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "payin-card",
+		"title": "Pay In Credit Card",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows credit-card pay-in amounts for the selected period. (Brown County, OH)",
+		"legacyName": "Pay In Credit Card",
+		"plan": {
+			"shows": "Brown County (OH) pay-in sheet for credit card receipts.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_OHPayInReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/payin-card/: run it with POST /reports/payin-card/debug and list what is left with `grep -rn TODO back/src/reports/payin-card`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_OHPayInReport on the legacy DB. The screen actually calls the catalog SPName for report ID 57 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate, inType = 'CARD'. Title '<COUNTY> COUNTY RECORDER'S OFFICE - Credit Card'.",
+				"NXT: RcvReceiptPayments WHERE Discriminator='CardPayment' (Acct, Amount); if the procedure reads CCSCreditCardRecords, gap card-processor applies.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Brown County, OH only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "allchanges",
+		"title": "All Changes",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists changes captured for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "All Changes",
+		"plan": {
+			"shows": "Franklin County (TN) report of all edits made to records in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_AllChangesReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/allchanges/: run it with POST /reports/allchanges/debug and list what is left with `grep -rn TODO back/src/reports/allchanges`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_AllChangesReport on the legacy DB. The screen actually calls the catalog SPName for report ID 58 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT candidates: LandRecordAudits (+AuditParties/Descriptions/Refs, DescriptionChanges) and RcvReceiptAudits; confirm which legacy audit tables (indexaudit, RcvAudit...) the procedure unions.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "L",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "card-noreader",
+		"title": "Credit Card Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists card activity for the no-reader reporting workflow. (Franklin County, TN)",
+		"legacyName": "Credit Card Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of card payments keyed without a card reader.",
+			"needs": [
+				"legacy-procedures",
+				"card-processor"
+			],
+			"procedures": [
+				"Get_CardReport_NoReader"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/card-noreader/: run it with POST /reports/card-noreader/debug and list what is left with `grep -rn TODO back/src/reports/card-noreader`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_CardReport_NoReader on the legacy DB. The screen actually calls the catalog SPName for report ID 59 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Needs processor attributes (entry mode, transaction date/reference) from legacy CCSCreditCardRecords; NXT CardPayments has only Acct/Amount (gap card-processor).",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "rejections",
+		"title": "Rejection Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists rejected documents for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "Rejection Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of documents rejected in a period and why.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_RejectionReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/rejections/: run it with POST /reports/rejections/debug and list what is left with `grep -rn TODO back/src/reports/rejections`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_RejectionReport on the legacy DB. The screen actually calls the catalog SPName for report ID 60 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"Legacy: rejectionletters / rejectionletterreasons (+ eRecording rejections). NXT: RejectionLetters (From, RejectLetterNumber, ReceivedBy, CreatedAt) + RejectionLetterReasons + RejectionLetterDocuments, and RejectionManagers (PackageId, RejectionSource, RejectedByUser, RejectionDate) + RejectionReasons for eRecording.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "lrtn-deeds",
+		"title": "TN Deeds Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists recorded deeds for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "TN Deeds Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of deeds recorded in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_LRTNReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/lrtn-deeds/: run it with POST /reports/lrtn-deeds/debug and list what is left with `grep -rn TODO back/src/reports/lrtn-deeds`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_LRTNReport on the legacy DB. The screen actually calls the catalog SPName for report ID 61 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate ('yyyy/mm/dd'), inType = 'DEEDS'. One procedure serves all four TN reports; port it once with a type filter.",
+				"NXT: LandRecords (DocNo, Date, Kind, Book, Page, Money) JOIN DocTypes (deed codes from the procedure) + LandRecordParties + LandRecordDescriptions.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "lrtn-td",
+		"title": "TN Trust Deeds Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists recorded trust deeds for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "TN Trust Deeds Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of trust deeds recorded in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_LRTNReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/lrtn-td/: run it with POST /reports/lrtn-td/debug and list what is left with `grep -rn TODO back/src/reports/lrtn-td`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_LRTNReport on the legacy DB. The screen actually calls the catalog SPName for report ID 62 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate, inType = 'TD'. Reuse the lrtn-deeds query with the trust-deed code filter.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "lrtn-liens",
+		"title": "TN Liens Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists recorded liens for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "TN Liens Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of liens recorded in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_LRTNReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/lrtn-liens/: run it with POST /reports/lrtn-liens/debug and list what is left with `grep -rn TODO back/src/reports/lrtn-liens`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_LRTNReport on the legacy DB. The screen actually calls the catalog SPName for report ID 63 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate, inType = 'LIENS'. Reuse the lrtn-deeds query with the lien code filter; references from LandRecordRefs.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Franklin County, TN only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "lrtn-nc",
+		"title": "TN Notice of Completion Report",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Lists recorded notices of completion for Franklin County in the selected period. (Franklin County, TN)",
+		"legacyName": "TN Notice of Completion Report",
+		"plan": {
+			"shows": "Franklin County (TN) list of notices of completion recorded in a period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_LRTNReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/lrtn-nc/: run it with POST /reports/lrtn-nc/debug and list what is left with `grep -rn TODO back/src/reports/lrtn-nc`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_LRTNReport on the legacy DB. The screen actually calls the catalog SPName for report ID 64 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Params FromDate, ToDate, inType = 'NC'. Reuse the lrtn-deeds query with the notice-of-completion code filter.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Franklin County, TN only ('NC' here means Notice of Completion, not North Carolina). Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "feedistribution-card",
+		"title": "Fee Distribution Card Payments",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Breaks down fee distributions associated with credit-card payments.",
+		"legacyName": "Fee Distribution Card Payments",
+		"plan": {
+			"shows": "Fee distribution limited to card payments: which fee buckets card money paid for.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/feedistribution-card/: run it with POST /reports/feedistribution-card/debug and list what is left with `grep -rn TODO back/src/reports/feedistribution-card`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.FeeDistributionCard in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 65 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceiptPaymentItems JOIN RcvReceiptPayments WHERE Discriminator='CardPayment' JOIN RcvReceiptItems fee columns; net ReversedAmount.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "feedistribution-ach",
+		"title": "Fee Distribution ACH Payments",
+		"category": "Distribution",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Breaks down fee distributions associated with ACH payments.",
+		"legacyName": "Fee Distribution ACH Payments",
+		"plan": {
+			"shows": "Fee distribution limited to ACH payments: which fee buckets ACH (eRecording vendor) money paid for.",
+			"needs": [
+				"report-catalog",
+				"legacy-procedures"
+			],
+			"procedures": [],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/feedistribution-ach/: run it with POST /reports/feedistribution-ach/debug and list what is left with `grep -rn TODO back/src/reports/feedistribution-ach`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.FeeDistributionACH in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Run CALL GetCCSReports() on the legacy DB: result set 1 row for report ID 66 gives SPName, title and print layout; result set 2 gives its column rows (label, width %, alignment, grouping/subtotal). Then SHOW CREATE PROCEDURE <SPName> (gaps report-catalog, legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' dates OR, in 'By Transaction ID' mode, raw legacy receipt-item ID text in the same two parameters; read the procedure to see how it tells them apart. Legacy ReceiptItemIDs do not equal NXT RcvReceiptItems.Id, so ID-range mode needs a mapping or must be dropped (ask the business).",
+				"NXT: RcvReceiptPaymentItems JOIN RcvReceiptPayments WHERE Discriminator='AchPayment' (JOIN RcvACHVendors for vendor) JOIN RcvReceiptItems fee columns; net ReversedAmount / IsReturned.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "continuousreceiptid",
+		"title": "Continuous Receipt ID",
+		"category": "Receipts",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows the continuous receipt ID sequence over the selected period.",
+		"legacyName": "Continuous Receipt ID",
+		"plan": {
+			"shows": "Lists receipts in number order for a period so auditors can confirm there are no missing receipt numbers.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_ContinuousReceiptIDReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/continuousreceiptid/: run it with POST /reports/continuousreceiptid/debug and list what is left with `grep -rn TODO back/src/reports/continuousreceiptid`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Check legacy LedgerReportsEnabled.ContinuousReceiptID in Gaston's DB first; if it is 0 Gaston never had this report on and it can be deprioritised.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_ContinuousReceiptIDReport on the legacy DB. The screen actually calls the catalog SPName for report ID 67 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceipts (ReceiptNumber, ReceiptDate, ReceiverName, RcvReceiptTotal) ordered by numeric ReceiptNumber; detect gaps with LAG() if the procedure does. Migrated receipts keep legacy numbers (CcsId).",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "workstationversions",
+		"title": "Workstation Versions",
+		"category": "Utilities",
+		"unavailableReason": "Not a report (version list)",
+		"description": "Lists installed software versions by workstation.",
+		"legacyName": "Workstation Versions",
+		"plan": {
+			"shows": "Lists each workstation and the CCS software version it runs; an IT support utility, not a business report.",
+			"needs": [
+				"legacy-procedures",
+				"not-a-report"
+			],
+			"procedures": [
+				"Get_WorkstationVersionReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/workstationversions/: run it with POST /reports/workstationversions/debug and list what is left with `grep -rn TODO back/src/reports/workstationversions`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Decide first (gap not-a-report) whether NXT, a web app, needs this at all.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_WorkstationVersionReport on the legacy DB. The screen actually calls the catalog SPName for report ID 68 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures). It is called with no parameters (GetDataSetFromStoredProcNoParams).",
+				"If kept: NXT Workstations table (SystemDevice: MachineName, StationDescription, VersionNumber, LoginTime, LogoutTime).",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Deployed county is Gaston, NC."
+		}
+	},
+	{
+		"id": "nelsondocstorage",
+		"title": "Nelson Doc Storage",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows Nelson County document storage fees in the selected period. (Nelson County)",
+		"legacyName": "Nelson Doc Storage",
+		"plan": {
+			"shows": "Nelson County document-storage fee collected per period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_DocStorageFeeReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/nelsondocstorage/: run it with POST /reports/nelsondocstorage/debug and list what is left with `grep -rn TODO back/src/reports/nelsondocstorage`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_DocStorageFeeReport on the legacy DB. The screen actually calls the catalog SPName for report ID 69 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT has no dedicated document-storage fee column on RcvReceiptItems; find which legacy column the procedure sums and map it (possibly SpecialFee) or add a column.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "M",
+			"notes": "Nelson County only. Not used by Gaston, NC."
+		}
+	},
+	{
+		"id": "nelsonxfer",
+		"title": "Nelson Transfer Tax",
+		"category": "County-specific",
+		"unavailableReason": "Needs stored procedures",
+		"description": "Shows Nelson County transfer tax collections in the selected period. (Nelson County)",
+		"legacyName": "Nelson Transfer Tax",
+		"plan": {
+			"shows": "Nelson County transfer-tax collections per period.",
+			"needs": [
+				"legacy-procedures"
+			],
+			"procedures": [
+				"Get_XferTaxReport"
+			],
+			"buildPlan": [
+				"Start from the draft in back/src/reports/nelsonxfer/: run it with POST /reports/nelsonxfer/debug and list what is left with `grep -rn TODO back/src/reports/nelsonxfer`. Its query.sql is a placeholder (no rows) until the legacy procedure is exported.",
+				"Export the procedure: SHOW CREATE PROCEDURE Get_XferTaxReport on the legacy DB. The screen actually calls the catalog SPName for report ID 70 (the name in code is only a hint), so confirm it with CALL GetCCSReports() (gap legacy-procedures).",
+				"Screen passes FromDate/ToDate as 'yyyy/mm/dd' strings (legacy dates were strings); map to an NXT datetime range on the relevant date column.",
+				"NXT: RcvReceiptItems (XferStamps, Valuation, LandTransferFee, DocNo, Book, Page) JOIN RcvReceipts.ReceiptDate.",
+				"Legacy layout is not a designer file: CCSControls builds a generic table at runtime from the catalog's column rows (labels, widths, alignment, group/subtotal) over the procedure's result columns. The draft's pdf.ts already uses shared/pdf/genericTable.ts: replace its placeholder COLUMNS with those column rows."
+			],
+			"effort": "S",
+			"notes": "Nelson County only. Not used by Gaston, NC."
+		}
+	}
+]

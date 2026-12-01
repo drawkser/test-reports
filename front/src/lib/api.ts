@@ -22,16 +22,41 @@ export interface ParamDef {
 	options?: ParamOption[];
 }
 
-/** Why an unavailable report cannot be built yet. */
-export interface ReportBlockers {
-	/** Legacy stored procedures the report depends on. */
-	storedProcedures: string[];
-	/** Data, tables or fields that NXT lacks. */
-	missingInNxt: string[];
-	/** How the legacy report gets its data and exactly what is missing. */
-	details?: string;
-	/** Legacy VB source files to start from. */
-	legacySources?: string[];
+export type Effort = "S" | "M" | "L";
+
+/** How to build an unavailable report, written for NXT developers who don't know the legacy app. */
+export interface ReportPlan {
+	/** What the report is for and who uses it (plain language). */
+	shows: string;
+	/** Ids of the gaps (see `Gap`) that must be closed first. */
+	needs: string[];
+	/** Legacy stored procedures the report runs, if any. */
+	procedures: string[];
+	/** Concrete steps to build the report once the gaps are closed. */
+	buildPlan: string[];
+	effort: Effort;
+	notes?: string;
+}
+
+/** Something missing in NXT that blocks one or more reports. */
+export interface Gap {
+	id: string;
+	title: string;
+	summary: string;
+	whatItIs: string;
+	whyReportsNeedIt: string;
+	legacySource: string;
+	nxtToday: string;
+	howToImplement: string[];
+	effort: Effort;
+	openQuestions: string[];
+	/** Ids of the reports this gap blocks. */
+	reports: string[];
+}
+
+export interface Catalog {
+	reports: ReportDefinition[];
+	gaps: Gap[];
 }
 
 export interface ReportDefinition {
@@ -43,7 +68,8 @@ export interface ReportDefinition {
 	/** Missing status is treated as "available". */
 	status?: ReportStatus;
 	unavailableReason?: string;
-	blockers?: ReportBlockers;
+	/** Build guide; present on unavailable reports. */
+	plan?: ReportPlan;
 	params: ParamDef[];
 	formats: ReportFormat[];
 }
@@ -209,15 +235,51 @@ export async function getHealth(): Promise<Health> {
 	return request<Health>("/health", { timeoutMs: 10_000 });
 }
 
-export async function getReports(): Promise<ReportDefinition[]> {
-	const data = await request<{ reports: ReportDefinition[] }>("/reports");
-	return (data.reports ?? []).map((r) => ({
+const EFFORTS: readonly Effort[] = ["S", "M", "L"];
+const toEffort = (value: unknown): Effort => (EFFORTS.includes(value as Effort) ? (value as Effort) : "M");
+const strings = (value: unknown): string[] =>
+	Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "") : [];
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** The report catalog and the NXT gaps that block its unavailable reports. */
+export async function getReports(): Promise<Catalog> {
+	const data = await request<{ reports?: ReportDefinition[]; gaps?: Gap[] }>("/reports");
+	const reports: ReportDefinition[] = (data.reports ?? []).map((r) => ({
 		...r,
 		category: r.category || "Other",
 		description: r.description ?? "",
 		params: r.params ?? [],
 		formats: r.formats ?? [],
+		plan: r.plan
+			? {
+					shows: text(r.plan.shows),
+					needs: strings(r.plan.needs),
+					procedures: strings(r.plan.procedures),
+					buildPlan: strings(r.plan.buildPlan),
+					effort: toEffort(r.plan.effort),
+					notes: text(r.plan.notes) || undefined,
+				}
+			: undefined,
 	}));
+
+	const gaps: Gap[] = (data.gaps ?? []).map((g) => {
+		// Older API versions don't list the blocked reports; derive them from the plans.
+		const derived = reports.filter((r) => r.plan?.needs.includes(g.id)).map((r) => r.id);
+		return {
+			id: g.id,
+			title: text(g.title) || g.id,
+			summary: text(g.summary),
+			whatItIs: text(g.whatItIs),
+			whyReportsNeedIt: text(g.whyReportsNeedIt),
+			legacySource: text(g.legacySource),
+			nxtToday: text(g.nxtToday),
+			howToImplement: strings(g.howToImplement),
+			effort: toEffort(g.effort),
+			openQuestions: strings(g.openQuestions),
+			reports: Array.isArray(g.reports) ? strings(g.reports) : derived,
+		};
+	});
+	return { reports, gaps };
 }
 
 export async function generateReport(

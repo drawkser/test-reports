@@ -1,16 +1,19 @@
 import { ApiError, getReports, getSession, isAvailable, onUnauthorized, type ReportDefinition, type User } from "../lib/api";
+import type { GuideContext } from "./build-guide";
 import { byId, focusElement, h, icon } from "../lib/dom";
 import { initSignIn, initUserMenu } from "./auth";
 import { initHealth } from "./health";
 import { initHistory } from "./history";
 import { createReportView } from "./report-view";
 import { initRetrieve } from "./retrieve";
+import { createRoadmap, type Roadmap } from "./roadmap";
 import { initSidebar } from "./sidebar";
 
 type Route =
 	| { name: "home" }
 	| { name: "report"; id: string }
 	| { name: "retrieve"; fileId?: string }
+	| { name: "roadmap"; gapId?: string }
 	| { name: "history" };
 
 const APP_NAME = "Reports Center";
@@ -29,6 +32,7 @@ function parseRoute(): Route {
 		});
 	if (parts[0] === "reports" && parts[1]) return { name: "report", id: parts[1] };
 	if (parts[0] === "retrieve") return { name: "retrieve", fileId: parts[1] };
+	if (parts[0] === "roadmap") return { name: "roadmap", gapId: parts[1] };
 	// "#/recent" is the former name of the all-reports history.
 	if (parts[0] === "history" || parts[0] === "recent") return { name: "history" };
 	return { name: "home" };
@@ -44,6 +48,8 @@ function startApp(user: User): void {
 	let catalog: ReportDefinition[] | null = null;
 	let catalogError: string | null = null;
 	const definitions = new Map<string, ReportDefinition>();
+	const guide: GuideContext = { gaps: new Map(), reports: definitions };
+	let roadmap: Roadmap | null = null;
 	// Views are built once per report and kept, so entered values, results and
 	// in-flight generations survive switching between reports.
 	const views = new Map<string, HTMLElement>();
@@ -76,7 +82,8 @@ function startApp(user: User): void {
 		);
 	};
 
-	const render = (moveFocus: boolean) => {
+	const render = (focusMain: boolean) => {
+		let moveFocus = focusMain;
 		const route = parseRoute();
 
 		if (route.name === "home" && catalog) {
@@ -101,10 +108,19 @@ function startApp(user: User): void {
 			history.setScope(null);
 			showHistory = true;
 		} else if (!catalog) {
-			sidebar.setActive(null);
+			sidebar.setActive(route.name === "roadmap" ? "roadmap" : null);
 			reportSection.replaceChildren(catalogError ? placeholder("error", catalogError) : placeholder("loading"));
 			reportSection.setAttribute("aria-busy", String(!catalogError));
+		} else if (route.name === "roadmap") {
+			reportSection.removeAttribute("aria-busy");
+			sidebar.setActive("roadmap");
+			roadmap ??= createRoadmap(catalog, [...guide.gaps.values()], guide);
+			if (reportSection.firstChild !== roadmap.el) reportSection.replaceChildren(roadmap.el);
+			reportSection.setAttribute("aria-label", "Build roadmap");
+			title = `Build roadmap · ${APP_NAME}`;
+			if (route.gapId && roadmap.reveal(route.gapId)) moveFocus = false;
 		} else if (route.name === "report") {
+			reportSection.setAttribute("aria-label", "Report");
 			reportSection.removeAttribute("aria-busy");
 			const def = definitions.get(route.id);
 			sidebar.setActive(def ? def.id : null);
@@ -113,7 +129,7 @@ function startApp(user: User): void {
 			} else {
 				let view = views.get(def.id);
 				if (!view) {
-					view = createReportView(def, { onGenerated: (report) => history.invalidate(report.file_id) });
+					view = createReportView(def, { guide, onGenerated: (report) => history.invalidate(report.file_id) });
 					views.set(def.id, view);
 				}
 				if (reportSection.firstChild !== view) reportSection.replaceChildren(view);
@@ -140,10 +156,14 @@ function startApp(user: User): void {
 		sidebar.setLoading();
 		render(false);
 		try {
-			const reports = await getReports();
+			const { reports, gaps } = await getReports();
 			catalog = reports;
 			definitions.clear();
 			for (const r of reports) definitions.set(r.id, r);
+			guide.gaps.clear();
+			for (const g of gaps) guide.gaps.set(g.id, g);
+			views.clear();
+			roadmap = null;
 			sidebar.setReports(reports);
 			history.setReports(reports);
 		} catch (err) {

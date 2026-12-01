@@ -55,17 +55,38 @@ export interface UnavailableReport extends ReportBase {
 	status: "unavailable";
 	/** Super short reason shown to users, e.g. "Needs stored procedures". */
 	unavailableReason: string;
-	/** What has to exist before the report can be built. */
-	blockers: {
-		/** Legacy stored procedures the report depends on. */
-		storedProcedures: string[];
-		/** Data (tables/fields) the NXT database doesn't have. */
-		missingInNxt: string[];
-		/** How the legacy report gets its data and exactly what is missing to rebuild it. */
-		details: string;
-		/** Legacy source files to start from (LegacyWorkstation/CCSWorkstationLegacy/SourceCode). */
-		legacySources: string[];
-	};
+	/** Developer guide to build this report. */
+	plan: ReportPlan;
+}
+
+export type Effort = "S" | "M" | "L";
+
+/** How to build an unavailable report, written for NXT developers who don't know the legacy app. */
+export interface ReportPlan {
+	/** What the report is for and who uses it (plain language). */
+	shows: string;
+	/** Gap ids (see gaps.ts) that must be closed first. */
+	needs: string[];
+	/** Legacy stored procedures the report runs, if any. */
+	procedures: string[];
+	/** Concrete steps to build the report once the gaps are closed. */
+	buildPlan: string[];
+	effort: Effort;
+	notes?: string;
+}
+
+/** Something missing in NXT that blocks one or more reports, explained for NXT developers. */
+export interface Gap {
+	id: string;
+	title: string;
+	summary: string;
+	whatItIs: string;
+	whyReportsNeedIt: string;
+	legacySource: string;
+	nxtToday: string;
+	howToImplement: string[];
+	effort: Effort;
+	openQuestions: string[];
 }
 
 export type ReportDefinition = AvailableReport | UnavailableReport;
@@ -82,5 +103,5 @@ export function toCatalogEntry(report: ReportDefinition) {
 	};
 	return report.status === "available"
 		? { ...base, params: report.params, formats: report.formats }
-		: { ...base, unavailableReason: report.unavailableReason, blockers: report.blockers, params: [], formats: [] };
+		: { ...base, unavailableReason: report.unavailableReason, plan: report.plan, params: [], formats: [] };
 }

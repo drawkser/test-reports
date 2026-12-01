@@ -27,13 +27,21 @@ function fileUrl(request: Request, fileId: string): string {
 	return `${new URL(request.url).origin}/files/${fileId}`;
 }
 
-async function check(name: string, fn: () => Promise<unknown>): Promise<{ ok: boolean }> {
+// Error details as plain fields (Cloudflare's log view can drop an Error's message).
+function describeError(err: unknown): { name?: string; code?: string; message: string } {
+	const e = err as { name?: string; code?: string; message?: string };
+	return { name: e?.name, code: e?.code, message: e?.message ?? String(err) };
+}
+
+async function check(name: string, fn: () => Promise<unknown>): Promise<{ ok: boolean; error?: string }> {
 	try {
 		await fn();
 		return { ok: true };
 	} catch (err) {
-		console.error(`${name} health check failed`, err);
-		return { ok: false };
+		const details = describeError(err);
+		console.error(`${name} health check failed: ${JSON.stringify(details)}`);
+		// Only the error code/type is returned publicly, never hosts or credentials.
+		return { ok: false, error: details.code ?? details.name ?? "Error" };
 	}
 }
 
@@ -151,7 +159,7 @@ export default {
 
 			return json(env, { error: "Not found" }, 404);
 		} catch (err) {
-			console.error(`${method} ${pathname} failed`, err);
+			console.error(`${method} ${pathname} failed: ${JSON.stringify(describeError(err))}`);
 			return json(env, { error: "Internal error" }, 500);
 		}
 	},

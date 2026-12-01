@@ -11,6 +11,10 @@
 		"enabled": true
 	},
 	"upload_source_maps": true,
+	// Not secret. Local dev overrides this from .env.
+	"vars": {
+		"ALLOWED_ORIGIN": "https://test-reports-front.juan-r-cifuentes.workers.dev"
+	},
 	// Created automatically on first deploy if they don't exist.
 	"d1_databases": [
 		{

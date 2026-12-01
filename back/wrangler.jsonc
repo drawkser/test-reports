@@ -3,6 +3,8 @@
 	"name": "test-reports-back",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-29",
+	// mysql2 (NXT database) needs Node.js APIs.
+	"compatibility_flags": ["nodejs_compat"],
 	"workers_dev": true,
 	"preview_urls": true,
 	// Keep variables set in the Cloudflare dashboard when deploying.
